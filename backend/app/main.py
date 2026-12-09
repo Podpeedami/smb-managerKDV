@@ -555,6 +555,190 @@ def inspect_share_acl(
     }
 
 
+
+# File manager API. All paths are relative to a configured storage root.
+import mimetypes
+import shutil
+from fastapi import File, UploadFile
+from fastapi.responses import FileResponse
+
+
+def file_storage_root(storage_id: str) -> Path:
+    selected = next((root for key, _, root in configured_roots() if key == storage_id), None)
+    if selected is None:
+        raise HTTPException(400, "Unknown storage")
+    root = selected.resolve()
+    if storage_id != "primary" and not os.path.ismount(root):
+        raise HTTPException(409, "Selected storage is not mounted")
+    if not root.is_dir():
+        raise HTTPException(404, "Storage is unavailable")
+    return root
+
+
+def safe_file_path(storage_id: str, relative_path: str = "") -> Path:
+    root = file_storage_root(storage_id)
+    raw = relative_path or ""
+    if "\x00" in raw or "\\" in raw:
+        raise HTTPException(400, "Invalid path")
+    relative = Path(raw)
+    if relative.is_absolute() or any(part == ".." for part in relative.parts):
+        raise HTTPException(400, "Path must be relative to selected storage")
+    current = root
+    for part in relative.parts:
+        if part in ("", "."):
+            continue
+        current = current / part
+        if current.is_symlink():
+            raise HTTPException(400, "Symbolic links are not accessible in file manager")
+    target = current.resolve()
+    if target != root and root not in target.parents:
+        raise HTTPException(400, "Path must be inside selected storage")
+    return target
+
+
+def validate_file_name(name: str) -> str:
+    if not name or name in (".", "..") or "/" in name or "\\" in name or "\x00" in name:
+        raise HTTPException(400, "Invalid file name")
+    if any(ord(char) < 32 for char in name):
+        raise HTTPException(400, "File name contains control characters")
+    if len(name) > 255:
+        raise HTTPException(400, "File name is too long")
+    return name
+
+
+@app.get("/api/files/list")
+def list_files(storage_id: str, path: str = "", _: None = Depends(auth)):
+    directory = safe_file_path(storage_id, path)
+    if not directory.exists() or not directory.is_dir():
+        raise HTTPException(404, "Directory not found")
+    items = []
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                # Do not expose symlinks or follow them into other directories.
+                if entry.is_symlink():
+                    continue
+                try:
+                    stat = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                is_dir = entry.is_dir(follow_symlinks=False)
+                if not is_dir and not entry.is_file(follow_symlinks=False):
+                    continue
+                items.append({
+                    "name": entry.name,
+                    "type": "directory" if is_dir else "file",
+                    "size": None if is_dir else stat.st_size,
+                    "modified": stat.st_mtime,
+                })
+    except OSError as exc:
+        raise HTTPException(403, "Unable to read directory") from exc
+    items.sort(key=lambda item: (item["type"] != "directory", item["name"].casefold()))
+    return {
+        "storage_id": storage_id,
+        "path": path,
+        "parent": str(Path(path).parent) if path and Path(path).parent != Path(".") else "",
+        "items": items,
+    }
+
+
+@app.post("/api/files/mkdir")
+def create_directory(data: dict, _: None = Depends(auth)):
+    storage_id = str(data.get("storage_id", ""))
+    parent = safe_file_path(storage_id, str(data.get("path", "")))
+    name = validate_file_name(str(data.get("name", "")))
+    if not parent.is_dir():
+        raise HTTPException(404, "Parent directory not found")
+    target = safe_file_path(storage_id, str(Path(data.get("path", "")) / name))
+    try:
+        target.mkdir()
+    except FileExistsError:
+        raise HTTPException(409, "An item with this name already exists")
+    except OSError as exc:
+        raise HTTPException(403, "Unable to create directory") from exc
+    return {"ok": True, "name": name}
+
+
+@app.post("/api/files/rename")
+def rename_file(data: dict, _: None = Depends(auth)):
+    storage_id = str(data.get("storage_id", ""))
+    source_rel = str(data.get("path", ""))
+    new_name = validate_file_name(str(data.get("new_name", "")))
+    source = safe_file_path(storage_id, source_rel)
+    if source == file_storage_root(storage_id):
+        raise HTTPException(400, "Storage root cannot be renamed")
+    if not source.exists():
+        raise HTTPException(404, "Item not found")
+    if source.is_symlink():
+        raise HTTPException(400, "Symbolic links cannot be renamed")
+    target = safe_file_path(storage_id, str(Path(source_rel).parent / new_name))
+    if target.exists():
+        raise HTTPException(409, "An item with this name already exists")
+    try:
+        source.rename(target)
+    except OSError as exc:
+        raise HTTPException(403, "Unable to rename item") from exc
+    return {"ok": True, "name": new_name}
+
+
+@app.delete("/api/files/delete")
+def delete_file(storage_id: str, path: str, _: None = Depends(auth)):
+    target = safe_file_path(storage_id, path)
+    if target == file_storage_root(storage_id):
+        raise HTTPException(400, "Storage root cannot be deleted")
+    if not target.exists():
+        raise HTTPException(404, "Item not found")
+    if target.is_symlink():
+        raise HTTPException(400, "Symbolic links cannot be deleted through file manager")
+    try:
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+    except OSError as exc:
+        raise HTTPException(403, "Unable to delete item") from exc
+    return {"ok": True}
+
+
+@app.post("/api/files/upload")
+async def upload_file(
+    storage_id: str,
+    path: str = "",
+    file: UploadFile = File(...),
+    _: None = Depends(auth),
+):
+    directory = safe_file_path(storage_id, path)
+    if not directory.is_dir():
+        raise HTTPException(404, "Destination directory not found")
+    filename = validate_file_name(file.filename or "")
+    target = safe_file_path(storage_id, str(Path(path) / filename))
+    if target.exists():
+        raise HTTPException(409, "An item with this name already exists")
+    try:
+        # Exclusive creation prevents accidental overwrite and inherits the
+        # destination directory's default ACLs on supported POSIX filesystems.
+        with target.open("xb") as output:
+            while chunk := await file.read(1024 * 1024):
+                output.write(chunk)
+    except FileExistsError:
+        raise HTTPException(409, "An item with this name already exists")
+    except OSError as exc:
+        target.unlink(missing_ok=True)
+        raise HTTPException(403, "Unable to save uploaded file") from exc
+    finally:
+        await file.close()
+    return {"ok": True, "name": filename, "size": target.stat().st_size}
+
+
+@app.get("/api/files/download")
+def download_file(storage_id: str, path: str, _: None = Depends(auth)):
+    target = safe_file_path(storage_id, path)
+    if not target.is_file() or target.is_symlink():
+        raise HTTPException(404, "File not found")
+    media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    return FileResponse(target, media_type=media_type, filename=target.name)
+
+
 @app.post("/api/reload")
 def reload_config(_: None = Depends(auth)):
     render_shares(load_state())
