@@ -493,7 +493,7 @@ def remove_access(name: str, username: str, _: None = Depends(auth)):
     if not share:
         raise HTTPException(404, "Share not found")
     share.setdefault("access", {}).pop(username, None)
-    path = safe_path(share["path"], name)
+    path = safe_path(share["path"], name, share.get("storage", "primary"))
     remove_acl(path, username)
     save_state(state)
     render_shares(state)
@@ -513,7 +513,7 @@ def inspect_share_acl(
     if not share:
         raise HTTPException(404, "Share not found")
 
-    root = safe_path(share["path"], name)
+    root = safe_path(share["path"], name, share.get("storage", "primary"))
     if not root.is_dir():
         raise HTTPException(400, "Share path is not a directory")
 
