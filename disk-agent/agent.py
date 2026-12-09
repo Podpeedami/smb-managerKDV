@@ -116,6 +116,8 @@ def validate_target(data):
         raise AgentError(400, "Invalid block device path")
     if canonical(device_path) != device_path or not os.path.exists(device_path):
         raise AgentError(400, "Device path must be an existing canonical /dev path")
+    if not stat.S_ISBLK(os.stat(device_path).st_mode):
+        raise AgentError(400, "Selected path is not a block device")
 
     raw = raw_inventory()
     matches = [item for item in flatten(raw) if item.get("path") == device_path]
@@ -124,9 +126,9 @@ def validate_target(data):
     device = matches[0]
     if device.get("type") != "disk":
         raise AgentError(400, "Only whole physical disks can be prepared")
-    if device.get("ro") is True:
+    if bool(device.get("ro")):
         raise AgentError(409, "Disk is read-only")
-    if device.get("rm") is True:
+    if bool(device.get("rm")):
         raise AgentError(409, "Removable disks are not supported")
     if mounted(device):
         raise AgentError(409, "Disk or one of its partitions is mounted")
