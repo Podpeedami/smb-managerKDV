@@ -27,6 +27,8 @@ SHARES_CONF = Path("/etc/samba/shares.conf")
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "change-me-now")
 SERVER_NAME = os.getenv("SMB_SERVER_NAME", "SMB-SERVER")
 DISK_AGENT_SOCKET = os.getenv("DISK_AGENT_SOCKET", "/run/smb-disk-agent/agent.sock")
+STORAGE_ROOTS_FILE = Path(os.getenv("STORAGE_ROOTS_FILE", "/state/storage-roots.json"))
+MANAGED_MOUNT_ROOT = Path("/mnt/smb-manager")
 
 USER_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 SHARE_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
@@ -36,6 +38,13 @@ GROUP_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 class UserCreate(BaseModel):
     username: str
     password: str = Field(min_length=4, max_length=128)
+
+
+class DiskPrepare(BaseModel):
+    device: str
+    expected_serial: str | None = None
+    expected_size: int = Field(gt=0)
+    confirm: str
 
 
 class GroupCreate(BaseModel):
@@ -135,6 +144,39 @@ def read_disk_inventory():
         connection.close()
 
 
+def prepare_host_disk(data):
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        connection.settimeout(240)
+        connection.connect(DISK_AGENT_SOCKET)
+        body = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        request = (
+            b"POST /v1/disks/prepare HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(body)}\r\n".encode("ascii")
+            + b"Connection: close\r\n\r\n"
+            + body
+        )
+        connection.sendall(request)
+        response = http.client.HTTPResponse(connection)
+        response.begin()
+        payload = response.read(65536)
+        result = json.loads(payload or b"{}")
+        if response.status != 200:
+            status = response.status if 400 <= response.status < 500 else 503
+            raise HTTPException(status, result.get("message", "Disk agent operation failed"))
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise HTTPException(503, "Disk agent returned an invalid operation result")
+        return result
+    except HTTPException:
+        raise
+    except (OSError, ValueError, http.client.HTTPException, json.JSONDecodeError) as exc:
+        raise HTTPException(503, "Disk management agent is unavailable") from exc
+    finally:
+        connection.close()
+
+
 def load_state():
     if not STATE_FILE.exists():
         return {"users": [], "shares": {}, "groups": []}
@@ -166,11 +208,64 @@ def validate_share(name):
         raise HTTPException(400, "Invalid share name")
 
 
+def managed_storage_roots():
+    try:
+        records = json.loads(STORAGE_ROOTS_FILE.read_text())
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        return []
+    result = []
+    if not isinstance(records, list):
+        return result
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        uuid = str(item.get("uuid", ""))
+        if not re.fullmatch(r"[A-Fa-f0-9-]{8,64}", uuid):
+            continue
+        root = MANAGED_MOUNT_ROOT / uuid
+        if str(item.get("path", "")) != str(root):
+            continue
+        name = str(item.get("name") or f"Хранилище {uuid[:8]}")
+        result.append((f"disk-{uuid}", name, root))
+    return result
+
+
 def configured_roots():
     roots = [("primary", "Основное хранилище", DATA_ROOT)]
     for index, root in enumerate(ADDITIONAL_DATA_ROOTS):
         roots.append((f"extra-{index}", root.name or str(root), root))
+    roots.extend(managed_storage_roots())
     return roots
+
+
+def save_managed_storage(result):
+    uuid = str(result.get("uuid", ""))
+    expected_path = MANAGED_MOUNT_ROOT / uuid
+    if not re.fullmatch(r"[A-Fa-f0-9-]{8,64}", uuid) or result.get("mountpoint") != str(expected_path):
+        raise HTTPException(503, "Disk agent returned an invalid mount identity")
+    try:
+        records = json.loads(STORAGE_ROOTS_FILE.read_text())
+        if not isinstance(records, list):
+            records = []
+    except FileNotFoundError:
+        records = []
+    except (OSError, ValueError) as exc:
+        raise HTTPException(500, "Unable to read storage configuration") from exc
+    if not any(isinstance(item, dict) and item.get("uuid") == uuid for item in records):
+        serial = result.get("serial")
+        records.append({
+            "uuid": uuid,
+            "device": result.get("device"),
+            "path": str(expected_path),
+            "name": f"Диск {serial}" if serial else f"Диск {uuid[:8]}",
+            "filesystem": "ext4",
+        })
+    STORAGE_ROOTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = STORAGE_ROOTS_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(records, ensure_ascii=False, indent=2))
+    temporary.replace(STORAGE_ROOTS_FILE)
 
 
 def available_roots():
@@ -580,6 +675,16 @@ def get_storage_statistics(_: None = Depends(auth)):
 @app.get("/api/disks")
 def list_disks(_: None = Depends(auth)):
     return read_disk_inventory()
+
+
+@app.post("/api/disks/prepare")
+def prepare_disk_endpoint(data: DiskPrepare, _: None = Depends(auth)):
+    result = prepare_host_disk(data.model_dump())
+    save_managed_storage(result)
+    return {
+        **result,
+        "storage_id": f"disk-{result['uuid']}",
+    }
 
 
 @app.get("/api/users")
