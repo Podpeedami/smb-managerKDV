@@ -1,64 +1,252 @@
 #!/usr/bin/env python3
-"""Read-only block-device inventory over a local Unix socket."""
+"""Narrow host-side disk inventory and explicitly-confirmed disk preparation agent."""
+import fcntl
 import json
 import os
+import re
 import socketserver
 import stat
 import subprocess
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 
 SOCKET_DIR = "/run/smb-disk-agent"
 SOCKET_PATH = os.path.join(SOCKET_DIR, "agent.sock")
 LSBLK = "/usr/bin/lsblk"
+BLKID = "/usr/sbin/blkid"
+SGDISK = "/usr/sbin/sgdisk"
+MKFS_EXT4 = "/usr/sbin/mkfs.ext4"
+PARTPROBE = "/usr/sbin/partprobe"
+UDEVADM = "/usr/bin/udevadm"
+FINDMNT = "/usr/bin/findmnt"
+MOUNT = "/usr/bin/mount"
 COLUMNS = "NAME,KNAME,PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL,FSTYPE,FSVER,LABEL,UUID,MOUNTPOINTS,PKNAME"
+MOUNT_ROOT = Path("/mnt/smb-manager")
+FSTAB = Path("/etc/fstab")
+DEVICE_RE = re.compile(r"^/dev/[a-zA-Z0-9._/-]+$")
+UUID_RE = re.compile(r"^[A-Fa-f0-9-]{8,64}$")
+MAX_BODY = 4096
 
 
-def inventory():
+class AgentError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def command(args, timeout=30):
+    try:
+        result = subprocess.run(
+            args, check=True, capture_output=True, text=True, timeout=timeout
+        )
+        return result.stdout.strip()
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "command failed").strip()
+        raise AgentError(500, detail[-1200:]) from exc
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise AgentError(500, str(exc)) from exc
+
+
+def raw_inventory():
     result = subprocess.run(
         [LSBLK, "--json", "--bytes", "--paths", "--output", COLUMNS],
         check=True, capture_output=True, text=True, timeout=10,
     )
-    payload = json.loads(result.stdout)
+    return json.loads(result.stdout).get("blockdevices", [])
 
-    def clean(device):
-        if device.get("type") in {"loop", "rom", "ram"}:
-            return None
-        item = {key.lower(): value for key, value in device.items() if key != "children"}
-        children = [child for raw in device.get("children", []) if (child := clean(raw)) is not None]
-        if children:
-            item["children"] = children
-        return item
 
-    devices = [item for raw in payload.get("blockdevices", []) if (item := clean(raw)) is not None]
+def clean_device(device):
+    if device.get("type") in {"loop", "rom", "ram"}:
+        return None
+    item = {key.lower(): value for key, value in device.items() if key != "children"}
+    children = [child for raw in device.get("children", []) if (child := clean_device(raw)) is not None]
+    if children:
+        item["children"] = children
+    return item
+
+
+def inventory():
+    raw = raw_inventory()
+    devices = [item for entry in raw if (item := clean_device(entry)) is not None]
     return {"schema_version": 1, "read_only": True, "devices": devices}
 
 
-class Handler(BaseHTTPRequestHandler):
-    server_version = "SMBDiskInventory/1.0"
+def flatten(devices):
+    for device in devices:
+        yield device
+        yield from flatten(device.get("children", []))
 
-    def do_GET(self):
-        if self.path != "/v1/disks":
-            self.send_error(404)
-            return
+
+def canonical(path):
+    return os.path.realpath(path) if path else ""
+
+
+def mounted(device):
+    return any(
+        mountpoint
+        for item in flatten([device])
+        for mountpoint in (item.get("mountpoints") or [])
+        if mountpoint
+    )
+
+
+def root_disk_paths(raw_devices):
+    try:
+        root_source = command([FINDMNT, "-n", "-o", "SOURCE", "/"], timeout=5)
+    except AgentError:
+        raise AgentError(503, "Unable to determine the system root device")
+    root_source = root_source.split("[", 1)[0]
+    root_real = canonical(root_source)
+    protected = {root_real}
+    for item in flatten(raw_devices):
+        if canonical(item.get("path")) == root_real:
+            protected.add(canonical(item.get("path")))
+            parent = item.get("pkname")
+            if parent:
+                protected.add(canonical("/dev/" + parent))
+    # Resolve the root source's parent using lsblk as well (including mapper roots).
+    for item in flatten(raw_devices):
+        if canonical(item.get("path")) == root_real and item.get("pkname"):
+            protected.add(canonical("/dev/" + item["pkname"]))
+    return protected
+
+
+def validate_target(data):
+    device_path = data.get("device")
+    if not isinstance(device_path, str) or not DEVICE_RE.fullmatch(device_path):
+        raise AgentError(400, "Invalid block device path")
+    if canonical(device_path) != device_path or not os.path.exists(device_path):
+        raise AgentError(400, "Device path must be an existing canonical /dev path")
+
+    raw = raw_inventory()
+    matches = [item for item in flatten(raw) if item.get("path") == device_path]
+    if len(matches) != 1:
+        raise AgentError(404, "Block device was not found in the current inventory")
+    device = matches[0]
+    if device.get("type") != "disk":
+        raise AgentError(400, "Only whole physical disks can be prepared")
+    if device.get("ro") is True:
+        raise AgentError(409, "Disk is read-only")
+    if device.get("rm") is True:
+        raise AgentError(409, "Removable disks are not supported")
+    if mounted(device):
+        raise AgentError(409, "Disk or one of its partitions is mounted")
+    if canonical(device_path) in root_disk_paths(raw):
+        raise AgentError(409, "Refusing to modify the system disk")
+    kname = device.get("kname")
+    holders = Path("/sys/class/block") / str(kname) / "holders"
+    if not holders.is_dir() or any(holders.iterdir()):
+        raise AgentError(409, "Disk has active device holders")
+    expected_serial = data.get("expected_serial")
+    expected_size = data.get("expected_size")
+    if expected_size != device.get("size") or expected_serial != device.get("serial"):
+        raise AgentError(409, "Disk identity changed; refresh the inventory and confirm again")
+    return device
+
+
+def prepare_disk(data):
+    device = validate_target(data)
+    path = device["path"]
+    if data.get("confirm") != f"FORMAT {path}":
+        raise AgentError(400, f"Confirmation must exactly match: FORMAT {path}")
+
+    # The target is selected from the fresh lsblk inventory and all arguments are fixed.
+    command([SGDISK, "--zap-all", path], timeout=30)
+    command([SGDISK, "--new=1:0:0", "--typecode=1:8300", "--change-name=1:SMB-DATA", path], timeout=30)
+    command([PARTPROBE, path], timeout=10)
+    command([UDEVADM, "settle", "--timeout=15"], timeout=20)
+
+    refreshed = raw_inventory()
+    parent = next((item for item in refreshed if item.get("path") == path), None)
+    partitions = [
+        item for item in (parent or {}).get("children", [])
+        if item.get("type") == "part"
+    ]
+    if len(partitions) != 1 or not partitions[0].get("path"):
+        raise AgentError(500, "Expected exactly one new partition; refusing to continue")
+    partition = partitions[0]["path"]
+    command([MKFS_EXT4, "-F", "-L", "SMB-DATA", partition], timeout=180)
+    uuid = command([BLKID, "-s", "UUID", "-o", "value", partition], timeout=10)
+    if not UUID_RE.fullmatch(uuid):
+        raise AgentError(500, "Unable to verify the new ext4 filesystem UUID")
+
+    target = MOUNT_ROOT / uuid
+    if target.exists() and any(target.iterdir()):
+        raise AgentError(409, "The target mount directory already exists and is not empty")
+    target.mkdir(parents=True, exist_ok=True)
+
+    entry = f"UUID={uuid} {target} ext4 defaults,nofail,x-systemd.device-timeout=10 0 2"
+    try:
+        with FSTAB.open("a+", encoding="utf-8") as fstab:
+            fcntl.flock(fstab.fileno(), fcntl.LOCK_EX)
+            fstab.seek(0)
+            existing = fstab.read()
+            if f"UUID={uuid}" in existing or str(target) in existing:
+                raise AgentError(409, "An fstab entry for this disk already exists")
+            fstab.seek(0, os.SEEK_END)
+            if existing and not existing.endswith("\n"):
+                fstab.write("\n")
+            fstab.write(entry + "\n")
+            fstab.flush()
+            os.fsync(fstab.fileno())
+        command([MOUNT, "-t", "ext4", "-o", "defaults", f"UUID={uuid}", str(target)], timeout=30)
+    except Exception:
+        # Keep the filesystem intact, but do not leave a stale fstab entry on a failed mount.
         try:
-            body = json.dumps(inventory(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            body = json.dumps({"error": "inventory_failed", "message": str(exc)}).encode("utf-8")
-            self.send_response(503)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        self.send_response(200)
+            content = FSTAB.read_text(encoding="utf-8")
+            FSTAB.write_text("\n".join(line for line in content.splitlines() if line != entry) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        raise
+
+    return {
+        "ok": True,
+        "device": path,
+        "partition": partition,
+        "filesystem": "ext4",
+        "uuid": uuid,
+        "mountpoint": str(target),
+        "message": "Disk prepared and mounted",
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "SMBDiskAgent/2.0"
+
+    def send_json(self, status, payload):
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
+    def do_GET(self):
+        if self.path != "/v1/disks":
+            self.send_error(404)
+            return
+        try:
+            self.send_json(200, inventory())
+        except (OSError, subprocess.SubprocessError, ValueError, AgentError) as exc:
+            self.send_json(503, {"error": "inventory_failed", "message": str(exc)})
+
     def do_POST(self):
-        self.send_error(405)
+        if self.path != "/v1/disks/prepare":
+            self.send_error(404)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length < 1 or length > MAX_BODY:
+                raise AgentError(400, "Invalid request body size")
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise AgentError(400, "JSON object required")
+            self.send_json(200, prepare_disk(data))
+        except AgentError as exc:
+            self.send_json(exc.status, {"error": "disk_operation_failed", "message": str(exc)})
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.send_json(500, {"error": "disk_operation_failed", "message": str(exc)})
 
     def do_PUT(self):
         self.send_error(405)
@@ -67,7 +255,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(405)
 
     def log_message(self, fmt, *args):
-        # Unix-domain socket client_address is a string, not an IP tuple.
         print(fmt % args, flush=True)
 
 
