@@ -21,7 +21,7 @@ SYSTEMD_ESCAPE = "/usr/bin/systemd-escape"
 SYSTEMCTL = "/usr/bin/systemctl"
 UDEVADM = "/usr/bin/udevadm"
 FINDMNT = "/usr/bin/findmnt"
-COLUMNS = "NAME,KNAME,PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL,FSTYPE,FSVER,LABEL,UUID,MOUNTPOINTS,PKNAME"
+COLUMNS = "NAME,KNAME,PATH,TYPE,MAJ:MIN,SIZE,RO,RM,TRAN,MODEL,SERIAL,FSTYPE,FSVER,LABEL,UUID,MOUNTPOINTS,PKNAME"
 MOUNT_ROOT = Path("/mnt/smb-manager")
 OPERATION_LOCK = Path("/run/smb-disk-agent/operation.lock")
 FSTAB = Path("/etc/fstab")
@@ -152,7 +152,11 @@ def validate_target(data):
             raise AgentError(409, "Disk or one of its partitions has active device holders")
     expected_serial = data.get("expected_serial")
     expected_size = data.get("expected_size")
-    if expected_size != device.get("size") or expected_serial != device.get("serial"):
+    expected_maj_min = data.get("expected_maj_min")
+    if not isinstance(expected_serial, str) or not expected_serial.strip():
+        raise AgentError(409, "Disk has no stable serial number; refusing destructive operation")
+    if (expected_size != device.get("size") or expected_serial != device.get("serial")
+            or expected_maj_min != device.get("maj:min")):
         raise AgentError(409, "Disk identity changed; refresh the inventory and confirm again")
     return device
 
