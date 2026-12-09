@@ -63,6 +63,13 @@ class AccessChange(BaseModel):
     inherit: bool = True
 
 
+class GroupAccessChange(BaseModel):
+    group: str
+    access: Literal["RO", "RW"]
+    recursive: bool = False
+    inherit: bool = True
+
+
 class ShareSettings(BaseModel):
     browseable: bool = True
     oplocks: bool = True
@@ -386,6 +393,45 @@ def remove_acl(path: Path, username: str):
     ], check=False)
 
 
+def apply_group_acl(
+    path: Path,
+    group: str,
+    access: str,
+    recursive: bool = False,
+    inherit: bool = True,
+):
+    if not path.is_dir():
+        raise HTTPException(400, "Share path is not a directory")
+
+    mode = "rwX" if access == "RW" else "r-X"
+    command = ["setfacl"]
+    if recursive:
+        command.append("-R")
+    command += ["-m", f"g:{group}:{mode}", str(path)]
+    run(command)
+
+    default_mode = "rwx" if access == "RW" else "r-x"
+    if recursive:
+        directory_command = ["find", str(path), "-type", "d", "-exec", "setfacl"]
+        if inherit:
+            directory_command += ["-m", f"d:g:{group}:{default_mode}", "{}", "+"]
+        else:
+            directory_command += ["-x", f"d:g:{group}", "{}", "+"]
+        run(directory_command, check=inherit)
+    elif inherit:
+        run(["setfacl", "-m", f"d:g:{group}:{default_mode}", str(path)])
+    else:
+        run(["setfacl", "-x", f"d:g:{group}", str(path)], check=False)
+
+
+def remove_group_acl(path: Path, group: str):
+    run(["setfacl", "-R", "-x", f"g:{group}", str(path)], check=False)
+    run([
+        "find", str(path), "-type", "d", "-exec", "setfacl",
+        "-x", f"d:g:{group}", "{}", "+"
+    ], check=False)
+
+
 def render_shares(state):
     lines = []
 
@@ -433,13 +479,17 @@ def render_shares(state):
                 lines.append("    read only = yes")
         else:
             access = share.get("access", {})
+            group_access = share.get("group_access", {})
             rw = [u for u, a in access.items() if a == "RW"]
             ro = [u for u, a in access.items() if a == "RO"]
-            valid = rw + ro
+            rw_groups = [f"@{group}" for group, mode in group_access.items() if mode == "RW"]
+            ro_groups = [f"@{group}" for group, mode in group_access.items() if mode == "RO"]
+            valid = rw + ro + rw_groups + ro_groups
+            write = rw + rw_groups
             lines += [
                 "    read only = yes",
                 f"    valid users = {' '.join(valid)}" if valid else "    valid users = nobody",
-                f"    write list = {' '.join(rw)}" if rw else "    write list =",
+                f"    write list = {' '.join(write)}" if write else "    write list =",
             ]
         lines.append("")
 
@@ -578,6 +628,15 @@ def delete_group(name: str, _: None = Depends(auth)):
         system_group = None
     if system_group and system_group.gr_mem:
         raise HTTPException(409, "Group still has members")
+    assigned_shares = [
+        share_name for share_name, share in state.get("shares", {}).items()
+        if name in share.get("group_access", {})
+    ]
+    if assigned_shares:
+        raise HTTPException(
+            409,
+            "Remove this group's access from SMB shares first: " + ", ".join(assigned_shares),
+        )
     if system_group:
         result = subprocess.run(["groupdel", name], capture_output=True, text=True)
         if result.returncode:
@@ -678,6 +737,7 @@ def create_share(data: ShareCreate, _: None = Depends(auth)):
         "guest": data.guest,
         "guest_access": data.guest_access if data.guest else "RO",
         "access": {},
+        "group_access": {},
         "settings": ShareSettings().model_dump(),
     }
     save_state(state)
@@ -756,6 +816,58 @@ def remove_access(name: str, username: str, _: None = Depends(auth)):
     share.setdefault("access", {}).pop(username, None)
     path = safe_path(share["path"], name, share.get("storage", "primary"))
     remove_acl(path, username)
+    save_state(state)
+    render_shares(state)
+    return share
+
+
+@app.put("/api/shares/{name}/groups")
+def set_group_access(name: str, data: GroupAccessChange, _: None = Depends(auth)):
+    validate_share(name)
+    validate_group(data.group)
+    state = load_state()
+    share = state["shares"].get(name)
+    if not share:
+        raise HTTPException(404, "Share not found")
+    if share.get("guest", False):
+        raise HTTPException(409, "Group permissions are not supported for guest shares")
+    managed = any(
+        (item.get("name") if isinstance(item, dict) else item) == data.group
+        for item in state.get("groups", [])
+    )
+    if not managed:
+        raise HTTPException(404, "Managed group not found")
+    if not system_group_exists(data.group):
+        raise HTTPException(409, "System group is unavailable")
+
+    share.setdefault("group_access", {})[data.group] = data.access
+    path = safe_path(share["path"], name, share.get("storage", "primary"))
+    apply_group_acl(
+        path,
+        data.group,
+        data.access,
+        recursive=data.recursive,
+        inherit=data.inherit,
+    )
+    save_state(state)
+    render_shares(state)
+    return share
+
+
+@app.delete("/api/shares/{name}/groups/{group}")
+def remove_group_access(name: str, group: str, _: None = Depends(auth)):
+    validate_share(name)
+    validate_group(group)
+    state = load_state()
+    share = state["shares"].get(name)
+    if not share:
+        raise HTTPException(404, "Share not found")
+    group_access = share.setdefault("group_access", {})
+    if group not in group_access:
+        raise HTTPException(404, "Group access is not assigned to this share")
+    group_access.pop(group)
+    path = safe_path(share["path"], name, share.get("storage", "primary"))
+    remove_group_acl(path, group)
     save_state(state)
     render_shares(state)
     return share
