@@ -110,6 +110,14 @@ def root_disk_paths(raw_devices):
     return protected
 
 
+def active_swap_paths():
+    try:
+        lines = Path("/proc/swaps").read_text().splitlines()[1:]
+    except OSError as exc:
+        raise AgentError(503, "Unable to inspect active swap devices") from exc
+    return {canonical(line.split()[0]) for line in lines if line.split()}
+
+
 def validate_target(data):
     device_path = data.get("device")
     if not isinstance(device_path, str) or not DEVICE_RE.fullmatch(device_path):
@@ -132,12 +140,16 @@ def validate_target(data):
         raise AgentError(409, "Removable disks are not supported")
     if mounted(device):
         raise AgentError(409, "Disk or one of its partitions is mounted")
+    nodes = list(flatten([device]))
+    swap_paths = active_swap_paths()
+    if any(canonical(item.get("path")) in swap_paths for item in nodes):
+        raise AgentError(409, "Disk or one of its partitions is active swap")
     if canonical(device_path) in root_disk_paths(raw):
         raise AgentError(409, "Refusing to modify the system disk")
-    kname = device.get("kname")
-    holders = Path("/sys/class/block") / str(kname) / "holders"
-    if not holders.is_dir() or any(holders.iterdir()):
-        raise AgentError(409, "Disk has active device holders")
+    for node in nodes:
+        holders = Path("/sys/class/block") / str(node.get("kname")) / "holders"
+        if not holders.is_dir() or any(holders.iterdir()):
+            raise AgentError(409, "Disk or one of its partitions has active device holders")
     expected_serial = data.get("expected_serial")
     expected_size = data.get("expected_size")
     if expected_size != device.get("size") or expected_serial != device.get("serial"):
