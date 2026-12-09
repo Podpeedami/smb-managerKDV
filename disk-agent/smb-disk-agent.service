@@ -1,6 +1,7 @@
 [Unit]
 Description=SMB Manager host disk management agent
-After=local-fs.target systemd-udev-settle.service
+After=local-fs.target systemd-udev-settle.service smb-disk-mount-root.service
+Requires=smb-disk-mount-root.service
 Before=docker.service
 
 [Service]
@@ -9,7 +10,6 @@ User=root
 Group=root
 RuntimeDirectory=smb-disk-agent
 RuntimeDirectoryMode=0750
-ExecStartPre=/usr/bin/install -d -m 0755 /mnt/smb-manager
 ExecStart=/usr/bin/python3 /opt/smb-disk-agent/agent.py
 Restart=on-failure
 RestartSec=3
@@ -23,13 +23,12 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 PrivateTmp=yes
 PrivateDevices=no
-PrivateMounts=no
 ReadWritePaths=/dev /etc/fstab /mnt/smb-manager
 RestrictAddressFamilies=AF_UNIX
 RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_FOWNER
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER
 
 [Install]
 WantedBy=multi-user.target
