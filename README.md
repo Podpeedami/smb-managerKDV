@@ -10,7 +10,7 @@
 - FastAPI — API и раздача собранного React-приложения;
 - Samba — SMB-сервер.
 
-Nginx и отдельный frontend-контейнер больше не используются.
+Nginx и отдельный frontend-контейнер не требуются.
 
 ## Возможности
 
@@ -21,7 +21,8 @@ Nginx и отдельный frontend-контейнер больше не исп
 - рекурсивное применение прав к существующим файлам и подпапкам;
 - ACL по умолчанию для наследования прав новыми файлами и папками;
 - гостевой доступ RO/RW;
-- просмотр пользователей, ресурсов и прав доступа.
+- просмотр пользователей, ресурсов и назначенных прав;
+- просмотр фактических ACL файловой системы, включая рекурсивный просмотр.
 
 ## Docker image
 
@@ -31,60 +32,112 @@ GitHub Actions собирает и публикует единый образ:
 
 Сборка запускается при push в ветку `main` или вручную через GitHub Actions.
 
-## Установка
+## Установка через Docker Compose
 
-Клонировать репозиторий:
+### 1. Подготовка каталогов
 
-```bash
-git clone https://github.com/Podpeedami/smb-managerKDV.git
-cd smb-managerKDV
-```
-
-Создать файл окружения и задать надёжный токен:
+Создайте каталог проекта и перейдите в него:
 
 ```bash
-cp .env.example .env
-nano .env
+mkdir -p /opt/compose-projects/smb
+cd /opt/compose-projects/smb
 ```
 
-Параметры `.env`:
-
-| Переменная | Назначение | По умолчанию |
-|---|---|---|
-| `ADMIN_TOKEN` | Токен доступа к панели и API | обязательно задать |
-| `SMB_SERVER_NAME` | Имя SMB-сервера | `SMB-SERVER` |
-| `WEB_PORT` | HTTP-порт панели на хосте | `8080` |
-
-Подготовить каталог данных и запустить:
+Создайте каталоги постоянных данных:
 
 ```bash
 mkdir -p /mnt/samba
-docker compose pull
-docker compose up -d
-docker compose ps
+mkdir -p samba samba-lib state
 ```
 
-Панель будет доступна по адресу:
+### 2. Файл окружения
 
-`http://SERVER_IP:8080`
-
-Если порт 8080 уже занят, укажите свободный порт в `.env`, например:
+Создайте файл `.env`:
 
 ```dotenv
-WEB_PORT=8081
+ADMIN_TOKEN=replace-with-a-long-random-secret
+SMB_SERVER_NAME=den
 ```
 
-Затем выполните:
+Задайте собственный длинный случайный токен. Не публикуйте `.env`, не добавляйте его в Git и не передавайте токен третьим лицам.
+
+Сгенерировать токен можно командой:
 
 ```bash
+openssl rand -hex 32
+```
+
+Скопируйте полученное значение в `ADMIN_TOKEN`.
+
+### 3. Файл compose.yaml
+
+Создайте `compose.yaml`:
+
+```yaml
+services:
+  smb-manager:
+    image: ghcr.io/podpeedami/smb-managerkdv:latest
+    container_name: smb-manager
+    restart: unless-stopped
+
+    environment:
+      ADMIN_TOKEN: ${ADMIN_TOKEN}
+      SMB_SERVER_NAME: ${SMB_SERVER_NAME:-SMB-SERVER}
+
+    volumes:
+      - /mnt/samba:/srv/samba
+      - ./samba:/etc/samba
+      - ./samba-lib:/var/lib/samba
+      - ./state:/state
+
+    ports:
+      - "8082:8000"
+      - "445:445"
+      - "139:139"
+```
+
+Если порт `8082` занят, измените левую часть записи `8082:8000` на свободный порт, например `8083:8000`.
+
+### 4. Запуск
+
+Проверьте конфигурацию и загрузите образ:
+
+```bash
+docker compose config -q
+docker compose pull
 docker compose up -d
 ```
+
+Проверьте состояние:
+
+```bash
+docker compose ps
+docker compose logs --tail=100 smb-manager
+```
+
+Проверка API health:
+
+```bash
+curl -fsS http://127.0.0.1:8082/health
+```
+
+Ожидаемый ответ:
+
+```json
+{"status":"ok"}
+```
+
+Веб-панель будет доступна по адресу:
+
+`http://SERVER_IP:8082`
+
+Замените `SERVER_IP` на IP-адрес Docker-сервера.
 
 ## Порты
 
 | Порт | Назначение |
 |---|---|
-| `8080/tcp` (или значение `WEB_PORT`) | Веб-панель и FastAPI |
+| `8082/tcp` | Веб-панель и API |
 | `445/tcp` | SMB |
 | `139/tcp` | NetBIOS/SMB |
 
@@ -92,7 +145,7 @@ FastAPI доступен через тот же HTTP-порт, что и веб-
 
 ## Постоянные данные
 
-Compose сохраняет существующую схему каталогов:
+Compose сохраняет данные в каталогах хоста:
 
 | Каталог хоста | Каталог контейнера | Назначение |
 |---|---|---|
@@ -101,51 +154,78 @@ Compose сохраняет существующую схему каталого�
 | `./samba-lib` | `/var/lib/samba` | Базы и служебные данные Samba |
 | `./state` | `/state` | Состояние SMB Manager |
 
-При переходе с предыдущей двухконтейнерной версии эти каталоги нужно оставить без изменений: в них находятся настройки, пользователи и данные. Перед обновлением рекомендуется сделать резервную копию каталогов `samba`, `samba-lib` и `state`.
+**Не удаляйте эти каталоги при обновлении или пересоздании контейнера.** В них находятся конфигурация, служебные данные и состояние приложения.
 
 ## Управление
+
+Все команды выполняются из каталога, где находится `compose.yaml`.
 
 ```bash
 # Состояние контейнера
 docker compose ps
 
-# Логи
-docker compose logs -f --tail=100
+# Логи в реальном времени
+docker compose logs -f --tail=100 smb-manager
 
 # Перезапуск
-docker compose restart
+docker compose restart smb-manager
 
-# Обновление образа
-docker compose pull
-docker compose up -d
-
-# Остановка
+# Остановка контейнера (данные сохраняются)
 docker compose down
+
+# Запуск
+docker compose up -d
 ```
+
+## Обновление
+
+После публикации новой версии образа:
+
+```bash
+cd /opt/compose-projects/smb
+
+# Загрузить свежий образ
+docker compose pull
+
+# Пересоздать контейнер с новым образом
+docker compose up -d --wait --wait-timeout 60
+
+# Проверить состояние
+docker compose ps
+curl -fsS http://127.0.0.1:8082/health
+```
+
+Сборка Docker на сервере не требуется — готовый образ загружается из GitHub Container Registry.
+
+Перед обновлением production рекомендуется сохранить резервную копию `compose.yaml`, `.env`, `samba/`, `samba-lib/` и `state/`. Каталог `/mnt/samba` с пользовательскими файлами следует резервировать отдельно по принятой на сервере политике.
 
 ## Подключение SMB
 
-В Windows:
+В Windows откройте Проводник и введите:
 
 ```text
-\\SERVER_IP\SHARE_NAME
+\\SERVER_IP\\SHARE_NAME
 ```
 
 Например:
 
 ```text
-\\192.168.1.100\documents
+\\192.168.1.100\\documents
 ```
 
-## Переход с двух контейнеров на один
+## Переход с предыдущей версии
 
-При первом переходе со старой схемы (сервисы `backend` и `frontend`) сначала остановите и удалите старые контейнеры:
+Если ранее использовались отдельные контейнеры backend и frontend, перед переходом проверьте, что Compose настроен на единый сервис `smb-manager` и использует прежние каталоги данных.
+
+Остановить старые сервисы можно командой:
 
 ```bash
 docker compose down --remove-orphans
 ```
 
-Команда не удаляет bind-mounted каталоги с данными. Не добавляйте флаг `-v`. Убедитесь, что в `.env` указан нужный HTTP-порт (например, `WEB_PORT=8081`, если 8080 занят), затем загрузите и запустите единый образ:
+**Не добавляйте флаг `-v`**: он может удалить именованные тома. Bind-mounted каталоги с данными не удаляются этой командой.
+
+После этого выполните загрузку и запуск нового образа:
 
 ```bash
 docker compose pull
@@ -153,18 +233,7 @@ docker compose up -d
 docker compose ps
 ```
 
-Во время перехода SMB и веб-панель будут кратковременно недоступны. Каталоги `/mnt/samba`, `./samba`, `./samba-lib` и `./state` остаются на месте.
-
-## Обновление
-
-После публикации новой версии образа на сервере:
-
-```bash
-docker compose pull
-docker compose up -d
-```
-
-Сборка Docker на сервере не требуется — готовый образ загружается из GitHub Container Registry.
+Во время перехода SMB и веб-панель будут кратковременно недоступны.
 
 ## Репозиторий
 
