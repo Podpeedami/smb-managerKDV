@@ -12,6 +12,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 DATA_ROOT = Path(os.getenv("DATA_ROOT", "/srv/samba"))
+ADDITIONAL_DATA_ROOTS = [
+    Path(value).expanduser()
+    for value in os.getenv("ADDITIONAL_DATA_ROOTS", "").split(":")
+    if value.strip()
+]
 STATE_FILE = Path(os.getenv("STATE_FILE", "/state/state.json"))
 SMB_CONF = Path("/etc/samba/smb.conf")
 SHARES_CONF = Path("/etc/samba/shares.conf")
@@ -33,6 +38,7 @@ class PasswordChange(BaseModel):
 
 class ShareCreate(BaseModel):
     name: str
+    storage: str = "primary"
     path: str = ""
     comment: str = ""
     guest: bool = False
@@ -100,17 +106,48 @@ def validate_share(name):
         raise HTTPException(400, "Invalid share name")
 
 
-def safe_path(relative_or_empty: str, fallback_name: str) -> Path:
+def configured_roots():
+    roots = [("primary", "Основное хранилище", DATA_ROOT)]
+    for index, root in enumerate(ADDITIONAL_DATA_ROOTS):
+        roots.append((f"extra-{index}", root.name or str(root), root))
+    return roots
+
+
+def available_roots():
+    result = []
+    for storage_id, name, configured_root in configured_roots():
+        root = configured_root.resolve()
+        if storage_id != "primary" and not os.path.ismount(root):
+            continue
+        if not root.is_dir():
+            continue
+        result.append({
+            "id": storage_id,
+            "name": name,
+            "path": str(root),
+            "available": True,
+        })
+    return result
+
+
+def safe_path(relative_or_empty: str, fallback_name: str, storage_id: str = "primary") -> Path:
+    selected = next(
+        ((name, root) for key, name, root in configured_roots() if key == storage_id),
+        None,
+    )
+    if selected is None:
+        raise HTTPException(400, "Unknown storage")
+    _, configured_root = selected
+    root = configured_root.resolve()
+    if storage_id != "primary" and not os.path.ismount(root):
+        raise HTTPException(409, "Selected storage is not mounted")
     raw = relative_or_empty.strip() or fallback_name
-    p = Path(raw)
-    if p.is_absolute():
-        # Only allow paths inside DATA_ROOT.
-        target = p.resolve()
-    else:
-        target = (DATA_ROOT / p).resolve()
-    root = DATA_ROOT.resolve()
+    relative = Path(raw)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise HTTPException(400, "Path must be relative to selected storage")
+    target = (root / relative).resolve()
     if target != root and root not in target.parents:
-        raise HTTPException(400, "Path must be inside DATA_ROOT")
+        raise HTTPException(400, "Path must be inside selected storage")
     return target
 
 
@@ -286,6 +323,11 @@ def info(_: None = Depends(auth)):
     return {"server_name": SERVER_NAME, "data_root": str(DATA_ROOT)}
 
 
+@app.get("/api/storages")
+def list_storages(_: None = Depends(auth)):
+    return available_roots()
+
+
 @app.get("/api/users")
 def list_users(_: None = Depends(auth)):
     return load_state()["users"]
@@ -341,7 +383,7 @@ def create_share(data: ShareCreate, _: None = Depends(auth)):
     state = load_state()
     if data.name in state["shares"]:
         raise HTTPException(409, "Share already exists")
-    path = safe_path(data.path, data.name)
+    path = safe_path(data.path, data.name, data.storage)
     path.mkdir(parents=True, exist_ok=True)
 
     if data.guest:
@@ -370,6 +412,7 @@ def create_share(data: ShareCreate, _: None = Depends(auth)):
 
     state["shares"][data.name] = {
         "path": str(path),
+        "storage": data.storage,
         "comment": data.comment,
         "guest": data.guest,
         "guest_access": data.guest_access if data.guest else "RO",
