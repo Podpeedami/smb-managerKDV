@@ -20,6 +20,7 @@ import {
   FileText
 } from 'lucide-react';
 import './style.css';
+import FileManager from './FileManager';
 
 const API = '/api';
 
@@ -230,7 +231,8 @@ function App({ onLogout }) {
   const nav = [
     ['dashboard', 'Обзор', LayoutDashboard],
     ['users', 'Пользователи', Users],
-    ['shares', 'SMB-папки', FolderOpen]
+    ['shares', 'SMB-папки', FolderOpen],
+    ['files', 'Файлы', FolderOpen]
   ];
 
   return (
@@ -313,13 +315,15 @@ function App({ onLogout }) {
               users={users}
               reload={load}
             />
-          ) : (
+          ) : page === 'shares' ? (
             <SharesPage
               shares={shares}
               users={users}
               storages={storages}
               reload={load}
             />
+          ) : (
+            <FileManager storages={storages} />
           )}
         </section>
       </main>
