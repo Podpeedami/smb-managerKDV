@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -44,6 +46,10 @@ class AccessChange(BaseModel):
 
 
 app = FastAPI(title="SMB Manager", version="0.1.0")
+
+FRONTEND_DIR = Path("/app/frontend")
+if (FRONTEND_DIR / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets"), name="assets")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -377,3 +383,15 @@ def remove_access(name: str, username: str, _: None = Depends(auth)):
 def reload_config(_: None = Depends(auth)):
     render_shares(load_state())
     return {"ok": True}
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def frontend_fallback(full_path: str):
+    # Keep unknown API endpoints as real 404 responses instead of returning the SPA.
+    if full_path == "api" or full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="Not found")
+
+    index_file = FRONTEND_DIR / "index.html"
+    if not index_file.is_file():
+        raise HTTPException(status_code=404, detail="Frontend is not installed")
+    return FileResponse(index_file)
