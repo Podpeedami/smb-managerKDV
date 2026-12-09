@@ -22,6 +22,7 @@ FINDMNT = "/usr/bin/findmnt"
 MOUNT = "/usr/bin/mount"
 COLUMNS = "NAME,KNAME,PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL,FSTYPE,FSVER,LABEL,UUID,MOUNTPOINTS,PKNAME"
 MOUNT_ROOT = Path("/mnt/smb-manager")
+OPERATION_LOCK = Path("/run/smb-disk-agent/operation.lock")
 FSTAB = Path("/etc/fstab")
 DEVICE_RE = re.compile(r"^/dev/[a-zA-Z0-9._/-]+$")
 UUID_RE = re.compile(r"^[A-Fa-f0-9-]{8,64}$")
@@ -203,6 +204,8 @@ def prepare_disk(data):
     return {
         "ok": True,
         "device": path,
+        "serial": device.get("serial"),
+        "size": device.get("size"),
         "partition": partition,
         "filesystem": "ext4",
         "uuid": uuid,
@@ -243,7 +246,12 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise AgentError(400, "JSON object required")
-            self.send_json(200, prepare_disk(data))
+            with OPERATION_LOCK.open("w") as lock_file:
+                try:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise AgentError(409, "Another disk operation is already running") from exc
+                self.send_json(200, prepare_disk(data))
         except AgentError as exc:
             self.send_json(exc.status, {"error": "disk_operation_failed", "message": str(exc)})
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
