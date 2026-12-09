@@ -16,10 +16,10 @@ Commands are fixed absolute executable paths with fixed arguments. No shell is u
 
 - Unix socket only: `/run/smb-disk-agent/agent.sock`.
 - Socket directory is root-owned `0750`; socket is root-owned `0660`.
-- Agent runs as root for block-device preparation, but it does not mount filesystems directly and has no CAP_SYS_ADMIN. systemd retains filesystem, kernel, namespace, and capability restrictions.
+- Agent runs as root and has a bounded CAP_SYS_ADMIN capability for partition-table ioctls. Direct mount syscalls are denied with SystemCallFilter; filesystems are mounted by a generated systemd mount unit in the host namespace. Filesystem, kernel, namespace, and capability restrictions remain enabled.
 - The service receives write access only to `/dev`, `/etc/fstab`, and `/mnt/smb-manager`; it does not expose a general shell.
 - A separate, fixed-purpose `smb-disk-mount-root.service` creates the shared mount root in the host namespace. The agent asks PID 1 to start the UUID-based mount unit generated from fstab; this avoids mount-namespace propagation problems.
-- Do not add privileged mode, host devices, or `/dev` mounts to the SMB Manager container. The disk agent does not receive CAP_SYS_ADMIN.
+- Do not add privileged mode, host devices, or `/dev` mounts to the SMB Manager container. The disk agent is not given mount syscalls or host mount-namespace access. The SMB Manager container receives no capabilities.
 
 ## Install on Debian 13
 
