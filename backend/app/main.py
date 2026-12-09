@@ -764,8 +764,6 @@ def _copy_file_entry(source: Path, destination: Path):
                 if entry.is_symlink():
                     raise HTTPException(400, "Directories containing symbolic links cannot be transferred")
                 child_info = entry.stat(follow_symlinks=False)
-                if not (os.path.stat.S_ISREG(child_info.st_mode) if False else True):
-                    pass
                 _copy_file_entry(child_source, child_destination)
         shutil.copystat(source, destination, follow_symlinks=False)
     except Exception:
