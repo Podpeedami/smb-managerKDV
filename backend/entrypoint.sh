@@ -1,5 +1,5 @@
 #!/bin/bash
-set -e
+set -Eeuo pipefail
 
 mkdir -p /srv/samba /etc/samba /state /run/samba
 chmod 755 /srv/samba
@@ -44,23 +44,30 @@ for u in state.get("users", []):
 PY2
 fi
 
-# Samba needs the private directory for its passdb.
 # Samba needs the private directories for its databases.
 mkdir -p /etc/samba/private /var/lib/samba/private
 chmod 700 /etc/samba/private /var/lib/samba/private
 
-# Start Samba in foreground mode in the background of this container.
+# Run Samba and FastAPI in the same container.
 smbd -F --no-process-group -s /etc/samba/smb.conf &
 SMBD_PID=$!
-
-term() {
-  kill "$SMBD_PID" 2>/dev/null || true
-  exit 0
-}
-trap term SIGTERM SIGINT
 
 python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 &
 API_PID=$!
 
+cleanup() {
+  trap - TERM INT
+  kill -TERM "$API_PID" "$SMBD_PID" 2>/dev/null || true
+  wait "$API_PID" 2>/dev/null || true
+  wait "$SMBD_PID" 2>/dev/null || true
+}
+
+trap cleanup TERM INT
+
+# If either service exits, stop the other one and let Docker restart the container.
+set +e
 wait -n "$SMBD_PID" "$API_PID"
-exit 1
+status=$?
+set -e
+cleanup
+exit "$status"
