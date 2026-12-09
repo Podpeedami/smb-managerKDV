@@ -467,64 +467,153 @@ function GroupsPage({ groups, users, reload }) {
   const [busy, setBusy] = useState(false);
 
   async function createGroup(event) {
-    event.preventDefault(); setBusy(true);
-    try { await api('/groups', { method: 'POST', body: JSON.stringify({ name }) }); setName(''); await reload(); }
-    catch (error) { alert(error.message); } finally { setBusy(false); }
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await api('/groups', { method: 'POST', body: JSON.stringify({ name: name.trim() }) });
+      setName('');
+      await reload();
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      setBusy(false);
+    }
   }
+
   async function addMember(event) {
-    event.preventDefault(); if (!selected || !username) return; setBusy(true);
-    try { await api('/groups/' + encodeURIComponent(selected) + '/members', { method: 'POST', body: JSON.stringify({ username }) }); setUsername(''); await reload(); }
-    catch (error) { alert(error.message); } finally { setBusy(false); }
+    event.preventDefault();
+    if (!selected || !username) return;
+    setBusy(true);
+    try {
+      await api('/groups/' + encodeURIComponent(selected) + '/members', {
+        method: 'POST', body: JSON.stringify({ username })
+      });
+      setUsername('');
+      await reload();
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      setBusy(false);
+    }
   }
+
   async function removeMember(group, member) {
     if (!confirm('Убрать пользователя ' + member + ' из группы ' + group + '?')) return;
-    try { await api('/groups/' + encodeURIComponent(group) + '/members/' + encodeURIComponent(member), { method: 'DELETE' }); await reload(); }
-    catch (error) { alert(error.message); }
+    setBusy(true);
+    try {
+      await api('/groups/' + encodeURIComponent(group) + '/members/' + encodeURIComponent(member), { method: 'DELETE' });
+      await reload();
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      setBusy(false);
+    }
   }
+
   async function deleteGroup(group) {
     if (!confirm('Удалить группу ' + group + '? Группа должна быть пустой.')) return;
-    try { await api('/groups/' + encodeURIComponent(group), { method: 'DELETE' }); if (selected === group) setSelected(''); await reload(); }
-    catch (error) { alert(error.message); }
+    setBusy(true);
+    try {
+      await api('/groups/' + encodeURIComponent(group), { method: 'DELETE' });
+      if (selected === group) setSelected('');
+      await reload();
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      setBusy(false);
+    }
   }
+
   const current = groups.find((group) => group.name === selected);
   const assignableUsers = users.filter((user) => !(current?.members || []).includes(user));
 
   return (
-    <>
-      <div className="pageHead"><div><h1>Группы</h1><p>Linux-группы для централизованного управления членством пользователей.</p></div></div>
-      <div className="grid">
-        <div className="panel" style={{ padding: 20 }}>
-          <h2>Создать группу</h2>
-          <form onSubmit={createGroup}>
-            <label>Имя группы<input value={name} onChange={(event) => setName(event.target.value)} placeholder="media_rw" pattern="[a-zA-Z0-9._-]{1,32}" required /></label>
-            <div className="actions"><button className="primary" disabled={busy || !name.trim()}><Plus /> Создать группу</button></div>
-          </form>
+    <div className="groupsPage">
+      <div className="pageHead groupsPageHead">
+        <div>
+          <h1>Группы</h1>
+          <p>Объединяйте пользователей для централизованного управления доступом.</p>
         </div>
-        <div className="panel" style={{ padding: 20 }}>
-          <h2>Добавить пользователя</h2>
-          <form onSubmit={addMember}>
-            <label>Группа<select value={selected} onChange={(event) => setSelected(event.target.value)} required><option value="">Выберите группу</option>{groups.filter((group) => group.available).map((group) => <option key={group.name} value={group.name}>{group.name}</option>)}</select></label>
-            <label>Пользователь<select value={username} onChange={(event) => setUsername(event.target.value)} required><option value="">Выберите пользователя</option>{assignableUsers.map((user) => <option key={user} value={user}>{user}</option>)}</select></label>
-            <div className="actions"><button className="primary" disabled={busy || !selected || !username}><Plus /> Добавить</button></div>
+        <div className="groupsCount"><Users /><span>{groups.length} {groups.length === 1 ? 'группа' : 'групп'}</span></div>
+      </div>
+
+      <div className="groupsForms">
+        <section className="panel groupFormCard">
+          <div className="groupFormHeading">
+            <div className="groupFormIcon"><Plus /></div>
+            <div><h2>Создать группу</h2><p>Новая управляемая Linux-группа</p></div>
+          </div>
+          <form onSubmit={createGroup} className="groupForm">
+            <label>Имя группы
+              <input value={name} onChange={(event) => setName(event.target.value)} placeholder="например, media_rw" pattern="[a-zA-Z0-9._-]{1,32}" maxLength={32} required />
+              <small>Латинские буквы, цифры, точка, дефис и подчёркивание. До 32 символов.</small>
+            </label>
+            <button className="primary" disabled={busy || !name.trim()}><Plus /> Создать группу</button>
           </form>
+        </section>
+
+        <section className="panel groupFormCard">
+          <div className="groupFormHeading">
+            <div className="groupFormIcon members"><Users /></div>
+            <div><h2>Добавить участника</h2><p>Включить существующего SMB-пользователя</p></div>
+          </div>
+          <form onSubmit={addMember} className="groupForm">
+            <label>Группа
+              <select value={selected} onChange={(event) => { setSelected(event.target.value); setUsername(''); }} required>
+                <option value="">Выберите группу</option>
+                {groups.filter((group) => group.available).map((group) => <option key={group.name} value={group.name}>{group.name}</option>)}
+              </select>
+            </label>
+            <label>Пользователь
+              <select value={username} onChange={(event) => setUsername(event.target.value)} required disabled={!selected || !assignableUsers.length}>
+                <option value="">{!selected ? 'Сначала выберите группу' : assignableUsers.length ? 'Выберите пользователя' : 'Нет доступных пользователей'}</option>
+                {assignableUsers.map((user) => <option key={user} value={user}>{user}</option>)}
+              </select>
+            </label>
+            <button className="primary" disabled={busy || !selected || !username}><Plus /> Добавить участника</button>
+          </form>
+        </section>
+      </div>
+
+      <section className="panel groupsListPanel">
+        <div className="groupsListHead">
+          <div><h2>Управляемые группы</h2><p>Группы, созданные через SMB Manager</p></div>
+          <span className="groupsListCount">{groups.length}</span>
         </div>
-      </div>
-      <div className="panel" style={{ marginTop: 18 }}>
-        <h2 style={{ padding: '18px 18px 0' }}>Управляемые группы ({groups.length})</h2>
-        {groups.length ? <table><thead><tr><th>Группа</th><th>GID</th><th>Участники</th><th>Состояние</th><th /></tr></thead><tbody>
-          {groups.map((group) => <tr key={group.name}>
-            <td><b>{group.name}</b></td><td>{group.gid ?? '—'}</td>
-            <td>{group.members.length ? group.members.join(', ') : 'Нет участников'}</td>
-            <td><span className="pill">{group.available ? 'Активна' : 'Недоступна'}</span></td>
-            <td><div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-              {group.members.map((member) => <button key={member} className="ghost" title={'Убрать ' + member} onClick={() => removeMember(group.name, member)}>− {member}</button>)}
-              <button className="danger" disabled={group.members.length > 0} title="Удалить пустую группу" onClick={() => deleteGroup(group.name)}><Trash2 /></button>
-            </div></td>
-          </tr>)}
-        </tbody></table> : <Empty text="Управляемых групп пока нет" />}
-      </div>
-      <div className="path" style={{ marginTop: 14 }}>Удалять можно только пустые группы, созданные через SMB Manager. Членство сохраняется в /state/state.json и восстанавливается после пересоздания контейнера. Новые группы вступают в силу для новых SMB-сеансов; существующие подключения могут потребовать переподключения.</div>
-    </>
+        {groups.length ? (
+          <div className="groupsTableWrap">
+            <table className="groupsTable">
+              <thead><tr><th>Группа</th><th>GID</th><th>Участники</th><th>Состояние</th><th aria-label="Действия" /></tr></thead>
+              <tbody>
+                {groups.map((group) => (
+                  <tr key={group.name}>
+                    <td><div className="groupNameCell"><span className="groupAvatar"><Users /></span><b>{group.name}</b></div></td>
+                    <td><code className="groupGid">{group.gid ?? '—'}</code></td>
+                    <td>
+                      {group.members.length ? (
+                        <div className="groupMembers">
+                          {group.members.map((member) => (
+                            <span className="groupMemberTag" key={member}>{member}
+                              <button type="button" disabled={busy} title={'Убрать ' + member} aria-label={'Убрать ' + member + ' из группы ' + group.name} onClick={() => removeMember(group.name, member)}>×</button>
+                            </span>
+                          ))}
+                        </div>
+                      ) : <span className="groupNoMembers">Нет участников</span>}
+                    </td>
+                    <td><span className={'groupStatus ' + (group.available ? 'active' : 'unavailable')}><i />{group.available ? 'Активна' : 'Недоступна'}</span></td>
+                    <td className="groupActionsCell"><button className="danger groupDelete" disabled={busy || group.members.length > 0} title={group.members.length ? 'Сначала удалите участников' : 'Удалить группу'} aria-label={'Удалить группу ' + group.name} onClick={() => deleteGroup(group.name)}><Trash2 /></button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="groupsEmpty"><div><Users /></div><b>Групп пока нет</b><span>Создайте первую группу с помощью формы выше.</span></div>
+        )}
+      </section>
+
+      <div className="groupsNotice"><ShieldCheck /><p><b>О членстве в группах</b><span>Изменения сохраняются в /state/state.json и восстанавливаются после пересоздания контейнера. Новое членство применяется к новым SMB-сеансам; для обновления существующего подключения может потребоваться переподключение.</span></p></div>
+    </div>
   );
 }
 
