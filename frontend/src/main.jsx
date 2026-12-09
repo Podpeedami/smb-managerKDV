@@ -825,25 +825,28 @@ function ShareSettingsModal({ share, close, reload }) {
         </label>
 
         <label>
-          Маска создаваемых файлов
+          Маска прав для новых файлов (create mask)
           <select value={createMask} onChange={(e) => setCreateMask(e.target.value)}>
-            <option value="0600">0600 — владелец: чтение/запись</option>
-            <option value="0640">0640 — владелец RW, группа R</option>
-            <option value="0660">0660 — владелец/группа RW</option>
-            <option value="0664">0664 — владелец/группа RW, остальные R</option>
-            <option value="0666">0666 — чтение/запись всем (с учётом ACL)</option>
+            <option value="0600">0600 — владелец: чтение и запись; остальные: нет</option>
+            <option value="0640">0640 — владелец: чтение и запись; группа: чтение</option>
+            <option value="0660">0660 — владелец и группа: чтение и запись</option>
+            <option value="0664">0664 — владелец и группа: чтение и запись; остальные: чтение</option>
+            <option value="0666">0666 — чтение и запись для всех</option>
           </select>
         </label>
         <label>
-          Маска создаваемых каталогов
+          Маска прав для новых папок (directory mask)
           <select value={directoryMask} onChange={(e) => setDirectoryMask(e.target.value)}>
-            <option value="0700">0700 — только владелец</option>
-            <option value="0750">0750 — владелец RWX, группа RX</option>
-            <option value="0770">0770 — владелец/группа RWX</option>
-            <option value="0775">0775 — владелец/группа RWX, остальные RX</option>
-            <option value="0777">0777 — полный доступ (с учётом ACL)</option>
+            <option value="0700">0700 — владелец: полный доступ</option>
+            <option value="0750">0750 — владелец: полный доступ; группа: просмотр и вход</option>
+            <option value="0770">0770 — владелец и группа: полный доступ</option>
+            <option value="0775">0775 — владелец и группа: полный доступ; остальные: просмотр и вход</option>
+            <option value="0777">0777 — полный доступ для всех</option>
           </select>
         </label>
+        <div className="path maskHelp">
+          Как читать маску: первая цифра обычно 0, затем права владельца, группы и остальных. R — чтение, W — запись, X — выполнение (для папок — возможность входить и открывать содержимое). Маска ограничивает права, которые Samba может назначить новому объекту; сама по себе она не выдаёт доступ пользователю и не отменяет ограничения ACL.
+        </div>
         <label>
           Шифрование SMB
           <select value={smbEncrypt} onChange={(e) => setSmbEncrypt(e.target.value)}>
