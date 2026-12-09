@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Folder, File, Upload, FolderPlus, Download, RefreshCw,
   Pencil, Trash2, ChevronRight, HardDrive, ArrowUp,
-  Search, X, FileImage, FileText
+  Search, X, FileImage, FileText, Copy, MoveRight
 } from 'lucide-react';
 
 const API = '/api';
@@ -54,6 +54,10 @@ export default function FileManager({ storages }) {
   const [folderName, setFolderName] = useState('');
   const [renameItem, setRenameItem] = useState(null);
   const [renameValue, setRenameValue] = useState('');
+  const [transferItem, setTransferItem] = useState(null);
+  const [transferOperation, setTransferOperation] = useState('copy');
+  const [transferStorageId, setTransferStorageId] = useState('');
+  const [transferPath, setTransferPath] = useState('');
   const uploadRef = useRef(null);
 
   useEffect(() => {
@@ -184,6 +188,40 @@ export default function FileManager({ storages }) {
     finally { setBusy(false); }
   }
 
+  function startTransfer(item, operation) {
+    setTransferItem(item);
+    setTransferOperation(operation);
+    setTransferStorageId(storageId);
+    setTransferPath(path);
+    setError('');
+    setNotice('');
+  }
+
+  async function transfer() {
+    if (!transferItem || !transferStorageId) return;
+    if (transferOperation === 'move' && !window.confirm('Переместить «' + transferItem.name + '»? Исходный объект будет удалён из прежнего расположения.')) return;
+    setBusy(true);
+    setError('');
+    try {
+      await request('/files/transfer', {
+        method: 'POST',
+        body: JSON.stringify({
+          source_storage_id: storageId,
+          source_path: joinPath(path, transferItem.name),
+          destination_storage_id: transferStorageId,
+          destination_path: transferPath.trim().replace(/^\/+|\/+$/g, ''),
+          operation: transferOperation
+        })
+      });
+      const name = transferItem.name;
+      const operation = transferOperation;
+      setTransferItem(null);
+      await load();
+      setNotice((operation === 'move' ? 'Перемещено: ' : 'Скопировано: ') + name);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
   function openFolder(name) {
     load(joinPath(path, name));
   }
@@ -252,6 +290,22 @@ export default function FileManager({ storages }) {
           </form>
         )}
 
+        {transferItem && (
+          <form className="fileInlineForm" onSubmit={event => { event.preventDefault(); transfer(); }}>
+            <b>{transferOperation === 'move' ? 'Переместить' : 'Копировать'}: {transferItem.name}</b>
+            <label>Хранилище назначения
+              <select value={transferStorageId} onChange={event => setTransferStorageId(event.target.value)}>
+                {storages.map(storage => <option key={storage.id} value={storage.id}>{storage.name}</option>)}
+              </select>
+            </label>
+            <label>Папка назначения (путь от корня хранилища)
+              <input value={transferPath} onChange={event => setTransferPath(event.target.value)} placeholder="Пусто — корень хранилища" />
+            </label>
+            <button className="primary" disabled={busy}>{transferOperation === 'move' ? 'Переместить' : 'Копировать'}</button>
+            <button type="button" className="ghost" onClick={() => setTransferItem(null)} disabled={busy}>Отмена</button>
+          </form>
+        )}
+
         <div className="fileTableWrap">
           <table className="fileTable">
             <thead><tr><th>Имя</th><th>Размер</th><th>Изменён</th><th className="fileActionsHead">Действия</th></tr></thead>
@@ -270,6 +324,8 @@ export default function FileManager({ storages }) {
                   <td>
                     <div className="fileActions">
                       {item.type === 'file' && <button className="icon" title="Скачать" onClick={() => download(item)} disabled={busy}><Download /></button>}
+                      <button className="icon" title="Копировать" onClick={() => startTransfer(item, 'copy')} disabled={busy}><Copy /></button>
+                      <button className="icon" title="Переместить" onClick={() => startTransfer(item, 'move')} disabled={busy}><MoveRight /></button>
                       <button className="icon" title="Переименовать" onClick={() => { setRenameItem(item); setRenameValue(item.name); }} disabled={busy}><Pencil /></button>
                       <button className="danger" title="Удалить" onClick={() => remove(item)} disabled={busy}><Trash2 /></button>
                     </div>

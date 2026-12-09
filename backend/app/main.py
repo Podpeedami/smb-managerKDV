@@ -739,6 +739,124 @@ def download_file(storage_id: str, path: str, _: None = Depends(auth)):
     return FileResponse(target, media_type=media_type, filename=target.name)
 
 
+
+
+def _copy_file_entry(source: Path, destination: Path):
+    """Copy a regular file or directory without following symbolic links."""
+    try:
+        info = source.lstat()
+    except OSError as exc:
+        raise HTTPException(403, "Unable to inspect source item") from exc
+    if source.is_symlink() or not (source.is_file() or source.is_dir()):
+        raise HTTPException(400, "Symbolic links and special files cannot be transferred")
+    if source.is_file():
+        try:
+            shutil.copy2(source, destination, follow_symlinks=False)
+        except OSError as exc:
+            raise HTTPException(403, "Unable to copy file") from exc
+        return
+    try:
+        destination.mkdir()
+        with os.scandir(source) as entries:
+            for entry in entries:
+                child_source = source / entry.name
+                child_destination = destination / entry.name
+                if entry.is_symlink():
+                    raise HTTPException(400, "Directories containing symbolic links cannot be transferred")
+                child_info = entry.stat(follow_symlinks=False)
+                _copy_file_entry(child_source, child_destination)
+        shutil.copystat(source, destination, follow_symlinks=False)
+    except Exception:
+        if destination.exists():
+            shutil.rmtree(destination, ignore_errors=True)
+        raise
+
+
+class FileTransfer(BaseModel):
+    source_storage_id: str
+    source_path: str
+    destination_storage_id: str
+    destination_path: str = ""
+    operation: Literal["copy", "move"]
+
+
+@app.post("/api/files/transfer")
+def transfer_file(data: FileTransfer, _: None = Depends(auth)):
+    source = safe_file_path(data.source_storage_id, data.source_path)
+    source_root = file_storage_root(data.source_storage_id)
+    destination_dir = safe_file_path(data.destination_storage_id, data.destination_path)
+
+    if source == source_root:
+        raise HTTPException(400, "Storage root cannot be transferred")
+    if not source.exists():
+        raise HTTPException(404, "Source item not found")
+    if source.is_symlink() or not (source.is_file() or source.is_dir()):
+        raise HTTPException(400, "Symbolic links and special files cannot be transferred")
+    if not destination_dir.is_dir():
+        raise HTTPException(404, "Destination directory not found")
+
+    # Prevent copying/moving a directory into itself or one of its descendants.
+    if source.is_dir() and data.source_storage_id == data.destination_storage_id:
+        resolved_destination = destination_dir.resolve()
+        if resolved_destination == source or source in resolved_destination.parents:
+            raise HTTPException(400, "Cannot transfer a directory into itself")
+
+    destination = safe_file_path(
+        data.destination_storage_id,
+        str(Path(data.destination_path) / source.name),
+    )
+    if destination.exists() or destination.is_symlink():
+        raise HTTPException(409, "An item with this name already exists")
+
+    # Validate the complete tree before creating anything; never follow links.
+    if source.is_dir():
+        for current, dirs, files in os.walk(source, followlinks=False):
+            current_path = Path(current)
+            for name in dirs + files:
+                candidate = current_path / name
+                if candidate.is_symlink() or not (candidate.is_file() or candidate.is_dir()):
+                    raise HTTPException(400, "Source contains symbolic links or special files")
+
+    same_filesystem = os.stat(source).st_dev == os.stat(destination_dir).st_dev
+    if data.operation == "move" and same_filesystem:
+        try:
+            source.rename(destination)
+        except OSError as exc:
+            raise HTTPException(403, "Unable to move item") from exc
+        return {"ok": True, "operation": "move", "name": source.name}
+
+    try:
+        _copy_file_entry(source, destination)
+        if data.operation == "move":
+            try:
+                if source.is_dir():
+                    shutil.rmtree(source)
+                else:
+                    source.unlink()
+            except OSError:
+                if destination.is_dir():
+                    shutil.rmtree(destination, ignore_errors=True)
+                else:
+                    destination.unlink(missing_ok=True)
+                raise
+    except HTTPException:
+        if destination.exists():
+            if destination.is_dir():
+                shutil.rmtree(destination, ignore_errors=True)
+            else:
+                destination.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        if destination.exists():
+            if destination.is_dir():
+                shutil.rmtree(destination, ignore_errors=True)
+            else:
+                destination.unlink(missing_ok=True)
+        raise HTTPException(403, "Unable to complete file transfer") from exc
+
+    return {"ok": True, "operation": data.operation, "name": source.name}
+
+
 @app.post("/api/reload")
 def reload_config(_: None = Depends(auth)):
     render_shares(load_state())
