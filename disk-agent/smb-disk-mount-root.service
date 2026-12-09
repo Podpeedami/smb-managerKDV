@@ -1,0 +1,13 @@
+[Unit]
+Description=Shared mount root for SMB Manager managed disks
+After=local-fs.target
+Before=docker.service smb-disk-agent.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/install -d -m 0755 /mnt/smb-manager
+ExecStart=/bin/sh -c '/usr/bin/mountpoint -q /mnt/smb-manager || /usr/bin/mount --bind /mnt/smb-manager /mnt/smb-manager; /usr/bin/mount --make-rshared /mnt/smb-manager'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
