@@ -559,7 +559,6 @@ def inspect_share_acl(
 # File manager API. All paths are relative to a configured storage root.
 import mimetypes
 import shutil
-import uuid
 from fastapi import File, UploadFile
 from fastapi.responses import FileResponse
 
@@ -715,19 +714,16 @@ async def upload_file(
     target = safe_file_path(storage_id, str(Path(path) / filename))
     if target.exists():
         raise HTTPException(409, "An item with this name already exists")
-    temporary = directory / (".smb-upload-" + uuid.uuid4().hex)
     try:
-        with temporary.open("xb") as output:
+        # Exclusive creation prevents accidental overwrite and inherits the
+        # destination directory's default ACLs on supported POSIX filesystems.
+        with target.open("xb") as output:
             while chunk := await file.read(1024 * 1024):
                 output.write(chunk)
-        # Hard-link creation is atomic and refuses to overwrite an existing target.
-        os.link(temporary, target)
-        temporary.unlink()
     except FileExistsError:
-        temporary.unlink(missing_ok=True)
         raise HTTPException(409, "An item with this name already exists")
     except OSError as exc:
-        temporary.unlink(missing_ok=True)
+        target.unlink(missing_ok=True)
         raise HTTPException(403, "Unable to save uploaded file") from exc
     finally:
         await file.close()
