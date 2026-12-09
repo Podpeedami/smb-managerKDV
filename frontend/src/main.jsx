@@ -23,6 +23,7 @@ import {
 import './style.css';
 import FileManager from './FileManager';
 import StoragePage from './StoragePage';
+import DiskPage from './DiskPage';
 
 const API = '/api';
 
@@ -239,7 +240,8 @@ function App({ onLogout }) {
     ['groups', 'Группы', Users],
     ['shares', 'SMB-папки', FolderOpen],
     ['files', 'Файлы', FolderOpen],
-    ['storages', 'Хранилища', HardDrive]
+    ['storages', 'Хранилища', HardDrive],
+    ['disks', 'Диски', HardDrive]
   ];
 
   return (
@@ -332,6 +334,8 @@ function App({ onLogout }) {
               storages={storages}
               reload={load}
             />
+          ) : page === 'disks' ? (
+            <DiskPage />
           ) : page === 'storages' ? (
             <StoragePage />
           ) : (

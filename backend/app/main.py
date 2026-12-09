@@ -1,7 +1,9 @@
 import grp
+import http.client
 import json
 import os
 import re
+import socket
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +26,7 @@ SMB_CONF = Path("/etc/samba/smb.conf")
 SHARES_CONF = Path("/etc/samba/shares.conf")
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "change-me-now")
 SERVER_NAME = os.getenv("SMB_SERVER_NAME", "SMB-SERVER")
+DISK_AGENT_SOCKET = os.getenv("DISK_AGENT_SOCKET", "/run/smb-disk-agent/agent.sock")
 
 USER_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 SHARE_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
@@ -96,6 +99,40 @@ app.add_middleware(
 def auth(x_admin_token: str | None = Header(default=None)):
     if x_admin_token != ADMIN_TOKEN:
         raise HTTPException(status_code=401, detail="Invalid admin token")
+
+
+def read_disk_inventory():
+    """Read the host-side, read-only disk inventory over its Unix socket."""
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        connection.settimeout(4)
+        connection.connect(DISK_AGENT_SOCKET)
+        connection.sendall(
+            b"GET /v1/disks HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"Connection: close\r\n\r\n"
+        )
+        response = http.client.HTTPResponse(connection)
+        response.begin()
+        if response.status != 200:
+            raise HTTPException(503, "Disk inventory agent returned an error")
+        payload = response.read(2 * 1024 * 1024 + 1)
+        if len(payload) > 2 * 1024 * 1024:
+            raise HTTPException(503, "Disk inventory response is too large")
+        data = json.loads(payload)
+        if (
+            not isinstance(data, dict)
+            or data.get("schema_version") != 1
+            or not isinstance(data.get("devices"), list)
+        ):
+            raise HTTPException(503, "Disk inventory response has an unsupported format")
+        return data
+    except HTTPException:
+        raise
+    except (OSError, ValueError, http.client.HTTPException, json.JSONDecodeError) as exc:
+        raise HTTPException(503, "Disk inventory agent is unavailable") from exc
+    finally:
+        connection.close()
 
 
 def load_state():
@@ -538,6 +575,11 @@ def list_storages(_: None = Depends(auth)):
 @app.get("/api/storages/stats")
 def get_storage_statistics(_: None = Depends(auth)):
     return storage_statistics()
+
+
+@app.get("/api/disks")
+def list_disks(_: None = Depends(auth)):
+    return read_disk_inventory()
 
 
 @app.get("/api/users")
