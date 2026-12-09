@@ -328,6 +328,7 @@ function App({ onLogout }) {
             <SharesPage
               shares={shares}
               users={users}
+              groups={groups}
               storages={storages}
               reload={load}
             />
@@ -796,6 +797,7 @@ function UserModal({ close, reload }) {
 function SharesPage({
   shares,
   users,
+  groups,
   storages,
   reload
 }) {
@@ -939,6 +941,7 @@ function SharesPage({
         <AccessModal
           share={selected}
           users={users}
+          groups={groups}
           close={() => setSelected(null)}
           reload={reload}
         />
@@ -1298,6 +1301,7 @@ function ShareModal({ close, reload, storages }) {
 function AccessModal({
   share,
   users,
+  groups,
   close,
   reload
 }) {
@@ -1307,7 +1311,38 @@ function AccessModal({
   const [mode, setMode] = useState('RW');
   const [recursive, setRecursive] = useState(false);
   const [inherit, setInherit] = useState(true);
+  const [groupName, setGroupName] = useState('');
+  const [groupMode, setGroupMode] = useState('RW');
+  const [groupRecursive, setGroupRecursive] = useState(false);
+  const [groupInherit, setGroupInherit] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  async function assignGroup(event) {
+    event.preventDefault();
+    if (!groupName) return;
+    if (groupRecursive && !confirm(
+      'Рекурсивно применить права группы ' + groupName +
+      ' ко всем существующим файлам и подпапкам ресурса «' + name + '»?'
+    )) return;
+    setSaving(true);
+    try {
+      await api('/shares/' + encodeURIComponent(name) + '/groups', {
+        method: 'PUT',
+        body: JSON.stringify({
+          group: groupName,
+          access: groupMode,
+          recursive: groupRecursive,
+          inherit: groupInherit
+        })
+      });
+      await reload();
+      close();
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <Modal
@@ -1370,6 +1405,91 @@ function AccessModal({
             <div className="aclEmpty">Пользователям пока не назначен доступ.</div>
           )}
         </div>
+      </section>
+
+      <section className="aclSection">
+        <div className="aclSectionHead">
+          <div>
+            <h3>Назначенные группы</h3>
+            <p>Групповой доступ действует для всех участников Linux-группы</p>
+          </div>
+          <span className="aclCount">{Object.keys(shareData.group_access || {}).length}</span>
+        </div>
+
+        <div className="accessList">
+          {Object.entries(shareData.group_access || {}).length ? (
+            Object.entries(shareData.group_access || {}).map(([group, access]) => (
+              <div className="accessRow" key={group}>
+                <div className="user grow">
+                  <div className="avatar small"><Users /></div>
+                  <b>@{group}</b>
+                </div>
+                <span className={'mode ' + access}>
+                  {access === 'RW' ? 'Чтение + запись' : 'Только чтение'}
+                </span>
+                <button
+                  type="button"
+                  className="danger"
+                  title={'Убрать доступ группы ' + group}
+                  disabled={saving}
+                  onClick={async () => {
+                    if (!confirm('Убрать доступ группы ' + group + ' к ресурсу «' + name + '»?')) return;
+                    setSaving(true);
+                    try {
+                      await api('/shares/' + encodeURIComponent(name) + '/groups/' + encodeURIComponent(group), { method: 'DELETE' });
+                      await reload();
+                      close();
+                    } catch (error) {
+                      alert(error.message);
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                >
+                  <Trash2 />
+                </button>
+              </div>
+            ))
+          ) : (
+            <div className="aclEmpty">Группам пока не назначен доступ.</div>
+          )}
+        </div>
+
+        <form className="aclForm" onSubmit={assignGroup}>
+          <div className="accessForm">
+            <select
+              value={groupName}
+              onChange={(event) => setGroupName(event.target.value)}
+              required
+            >
+              <option value="">Группа</option>
+              {groups.filter((group) => group.available).map((group) => (
+                <option key={group.name} value={group.name}>{group.name}</option>
+              ))}
+            </select>
+            <select value={groupMode} onChange={(event) => setGroupMode(event.target.value)}>
+              <option value="RW">Чтение + запись</option>
+              <option value="RO">Только чтение</option>
+            </select>
+            <button className="primary" disabled={saving || !groupName}>
+              <Plus /> {saving ? 'Применение...' : 'Назначить группе'}
+            </button>
+          </div>
+          <label className="aclOption">
+            <input type="checkbox" checked={groupRecursive} onChange={(event) => setGroupRecursive(event.target.checked)} />
+            <span className="aclOptionText">
+              <strong>Применить к существующим файлам и подпапкам</strong>
+              <small>Рекурсивно обновить ACL во всём содержимом ресурса.</small>
+            </span>
+          </label>
+          <label className="aclOption">
+            <input type="checkbox" checked={groupInherit} onChange={(event) => setGroupInherit(event.target.checked)} />
+            <span className="aclOptionText">
+              <strong>Наследовать права для новых файлов и папок</strong>
+              <small>Настроить ACL по умолчанию для новых объектов.</small>
+            </span>
+          </label>
+        </form>
       </section>
 
       <form
