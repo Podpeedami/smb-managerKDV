@@ -284,6 +284,14 @@ def user_exists(username):
     ).returncode == 0
 
 
+def allocate_group_gid():
+    used = {item.gr_gid for item in grp.getgrall()}
+    for gid in range(30000, 60000):
+        if gid not in used:
+            return gid
+    raise HTTPException(500, "No free GID available in the managed group range")
+
+
 def system_group_exists(name):
     try:
         grp.getgrnam(name)
@@ -515,6 +523,9 @@ def delete_user(username: str, _: None = Depends(auth)):
     state = load_state()
     if username not in state["users"]:
         raise HTTPException(404, "User not found")
+    for group in state.get("groups", []):
+        if isinstance(group, dict):
+            group["members"] = [member for member in group.get("members", []) if member != username]
     for share in state["shares"].values():
         share.get("access", {}).pop(username, None)
         path = safe_path(share["path"], "share", share.get("storage", "primary"))
@@ -541,8 +552,8 @@ def create_group(data: GroupCreate, _: None = Depends(auth)):
     if system_group_exists(data.name):
         raise HTTPException(409, "A system group with this name already exists")
     try:
-        run(["groupadd", "--", data.name])
-        gid = grp.getgrnam(data.name).gr_gid
+        gid = allocate_group_gid()
+        run(["groupadd", "-g", str(gid), "--", data.name])
         groups.append({"name": data.name, "gid": gid, "members": []})
         save_state(state)
     except Exception as exc:

@@ -52,7 +52,10 @@ for item in state.get("groups", []):
         if gid is not None:
             command += ["-g", str(gid)]
         command += ["--", name]
-        subprocess.run(command, check=False)
+        subprocess.run(command, check=True)
+    actual = subprocess.run(["getent", "group", name], capture_output=True, text=True, check=True).stdout.strip().split(":")
+    if gid is not None and int(actual[2]) != int(gid):
+        raise SystemExit("Managed group GID mismatch for " + name)
     members = item.get("members", []) if isinstance(item, dict) else []
     for member in members:
         if member in state.get("users", []):
