@@ -147,6 +147,10 @@ def validate_target(data):
 def prepare_disk(data):
     device = validate_target(data)
     path = device["path"]
+    if not MOUNT_ROOT.is_dir() or not os.access(MOUNT_ROOT, os.W_OK):
+        raise AgentError(503, "Dedicated mount root is not writable")
+    if not FSTAB.is_file() or not os.access(FSTAB, os.W_OK):
+        raise AgentError(503, "System fstab is not writable")
     if data.get("confirm") != f"FORMAT {path}":
         raise AgentError(400, f"Confirmation must exactly match: FORMAT {path}")
 
@@ -265,6 +269,10 @@ class ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamSe
 
 def main():
     os.makedirs(SOCKET_DIR, mode=0o750, exist_ok=True)
+    MOUNT_ROOT.mkdir(parents=True, exist_ok=True)
+    if not os.path.ismount(MOUNT_ROOT):
+        command([MOUNT, "--bind", str(MOUNT_ROOT), str(MOUNT_ROOT)], timeout=10)
+    command([MOUNT, "--make-rshared", str(MOUNT_ROOT)], timeout=10)
     try:
         if not stat.S_ISSOCK(os.stat(SOCKET_PATH).st_mode):
             raise RuntimeError(f"Refusing to replace non-socket: {SOCKET_PATH}")
