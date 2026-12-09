@@ -1,0 +1,32 @@
+[Unit]
+Description=SMB Manager read-only disk inventory agent
+After=local-fs.target
+Before=docker.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+RuntimeDirectory=smb-disk-agent
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 /opt/smb-disk-agent/agent.py
+Restart=on-failure
+RestartSec=3
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=no
+ReadOnlyPaths=/dev /sys
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target
