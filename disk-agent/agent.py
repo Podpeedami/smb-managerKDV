@@ -96,18 +96,15 @@ def root_disk_paths(raw_devices):
     except AgentError:
         raise AgentError(503, "Unable to determine the system root device")
     root_source = root_source.split("[", 1)[0]
-    root_real = canonical(root_source)
-    protected = {root_real}
-    for item in flatten(raw_devices):
-        if canonical(item.get("path")) == root_real:
-            protected.add(canonical(item.get("path")))
-            parent = item.get("pkname")
-            if parent:
-                protected.add(canonical("/dev/" + parent))
-    # Resolve the root source's parent using lsblk as well (including mapper roots).
-    for item in flatten(raw_devices):
-        if canonical(item.get("path")) == root_real and item.get("pkname"):
-            protected.add(canonical("/dev/" + item["pkname"]))
+    try:
+        ancestors = command(
+            [LSBLK, "--inverse", "--noheadings", "--paths", "--output", "PATH", root_source],
+            timeout=10,
+        )
+    except AgentError as exc:
+        raise AgentError(503, "Unable to trace the system disk; refusing destructive operation") from exc
+    protected = {canonical(line.strip()) for line in ancestors.splitlines() if line.strip()}
+    protected.add(canonical(root_source))
     return protected
 
 
