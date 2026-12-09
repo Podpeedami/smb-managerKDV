@@ -439,3 +439,51 @@ body.dark .aclViewerError {
     padding: 18px;
   }
 }
+
+
+/* File manager */
+.fileManagerHead{align-items:flex-start;gap:16px;flex-wrap:wrap}
+.fileToolbar{display:flex;gap:8px;flex-wrap:wrap}
+.fileToolbar button{white-space:nowrap}
+.filePanel{padding:18px}
+.fileManagerTop{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:16px}
+.storagePicker,.fileSearch{display:flex;align-items:center;gap:9px;min-width:0}
+.storagePicker{color:#657188;font-weight:650}
+.storagePicker svg,.fileSearch svg{width:18px;flex:none}
+.storagePicker select,.fileSearch input{border:1px solid #dfe4ed;border-radius:9px;background:#fff;color:#263248;padding:10px 12px;min-width:180px}
+.fileSearch{position:relative;max-width:340px;flex:1}
+.fileSearch input{width:100%;padding-left:12px}
+.fileSearch .icon{display:flex;align-items:center}
+.fileBreadcrumbs{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:12px 0 16px;border-bottom:1px solid #edf0f4;color:#8b95a7}
+.fileBreadcrumbs svg{width:14px}
+.fileBreadcrumbs button{background:none;color:#657188;padding:3px}
+.fileBreadcrumbs button.current{color:#263248;font-weight:750}
+.fileTableWrap{overflow-x:auto;position:relative}
+.fileTable{min-width:640px}
+.fileTable th{padding:13px 10px}
+.fileTable td{padding:9px 10px}
+.fileNameButton{display:flex;align-items:center;gap:10px;background:none;color:#344158;padding:6px 0;text-align:left;max-width:100%}
+.fileNameButton svg{width:19px;height:19px;flex:none;color:#d49a32}
+.fileNameButton span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fileActionsHead{text-align:right}
+.fileActions{display:flex;justify-content:flex-end;gap:4px}
+.fileActions button{padding:7px}
+.fileActions svg{width:16px;height:16px}
+.fileParentRow{background:#f8f9fc}
+.fileParentRow .fileNameButton{color:#657188}
+.fileParentRow .fileNameButton svg{color:#8b95a7}
+.fileEmpty{text-align:center;padding:36px 12px;color:#8b95a7}
+.fileLoading{text-align:center;padding:14px;color:#7c879b}
+.fileFooter{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:13px;color:#8992a4;font-size:12px}
+.fileMessage{padding:10px 12px;border-radius:8px;margin:10px 0;font-size:13px}
+.fileError{background:#fff0f0;color:#b63838}
+.fileNotice{background:#eaf8ef;color:#27834b}
+.fileInlineForm{display:flex;gap:8px;align-items:center;padding:12px 0}
+.fileInlineForm input{flex:1;min-width:100px;border:1px solid #dfe3ea;border-radius:8px;padding:10px 12px}
+body.dark .fileBreadcrumbs{border-color:#2a3344}
+body.dark .fileBreadcrumbs button.current,body.dark .fileNameButton{color:#e4eaf5}
+body.dark .storagePicker select,body.dark .fileSearch input,body.dark .fileInlineForm input{background:#101621;color:#e7ebf4;border-color:#30394b}
+body.dark .fileParentRow{background:#1b2332}
+body.dark .fileError{background:#3a2228;color:#ff9a9a}
+body.dark .fileNotice{background:#193326;color:#8bd5a5}
+@media(max-width:720px){.fileManagerTop{align-items:stretch;flex-direction:column}.fileSearch{max-width:none}.fileToolbar{width:100%}.fileToolbar button{flex:1;justify-content:center}.fileInlineForm{flex-wrap:wrap}.fileInlineForm input{flex-basis:100%}.filePanel{padding:12px}}
