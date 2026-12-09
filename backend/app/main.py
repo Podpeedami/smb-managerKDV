@@ -2,6 +2,7 @@ import json
 import os
 import re
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -172,9 +173,7 @@ def _mount_details(path: Path):
 
 def storage_statistics():
     """Report configured roots, including unavailable additional mounts."""
-    checked_at = __import__("datetime").datetime.now(
-        __import__("datetime").timezone.utc
-    ).isoformat()
+    checked_at = datetime.now(timezone.utc).isoformat()
     result = []
 
     for storage_id, name, configured_root in configured_roots():
@@ -226,8 +225,8 @@ def storage_statistics():
                 "used_bytes": used_bytes,
                 "free_bytes": free_bytes,
                 "available_bytes": available_bytes,
-                "used_percent": round(used_bytes * 100 / total_bytes, 1)
-                    if total_bytes else 0,
+                "used_percent": round(used_bytes * 100 / (used_bytes + available_bytes), 1)
+                    if used_bytes + available_bytes else 0,
             })
         except OSError:
             item["reason"] = "Не удалось прочитать файловую систему"
