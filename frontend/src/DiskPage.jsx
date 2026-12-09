@@ -152,12 +152,12 @@ export default function DiskPage() {
   const prepareDisk = useCallback(async (device) => {
     const path = device.path || device.name;
     const accepted = window.confirm(
-      \`ВНИМАНИЕ: диск \${path} (\${formatBytes(device.size)}) будет полностью очищен.\n\n\` +
+      `ВНИМАНИЕ: диск ${path} (${formatBytes(device.size)}) будет полностью очищен.\n\n` +
       "Будут удалены таблица разделов и все данные. Будет создан GPT, один раздел ext4 и постоянное монтирование.\n\nПродолжить?"
     );
     if (!accepted) return;
-    const phrase = window.prompt(\`Для подтверждения введите точно: FORMAT \${path}\`);
-    if (phrase !== \`FORMAT \${path}\`) {
+    const phrase = window.prompt(`Для подтверждения введите точно: FORMAT ${path}`);
+    if (phrase !== `FORMAT ${path}`) {
       setOperationMessage("Подготовка отменена: подтверждающая фраза не совпала.");
       return;
     }
@@ -180,8 +180,8 @@ export default function DiskPage() {
         })
       });
       const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.detail || body.message || \`HTTP \${response.status}\`);
-      setOperationMessage(\`Диск подготовлен: \${body.partition}, ext4 UUID \${body.uuid}, точка монтирования \${body.mountpoint}.\`);
+      if (!response.ok) throw new Error(body.detail || body.message || `HTTP ${response.status}`);
+      setOperationMessage(`Диск подготовлен: ${body.partition}, ext4 UUID ${body.uuid}, точка монтирования ${body.mountpoint}.`);
       await load(true);
     } catch (err) {
       setError(err.message || "Не удалось подготовить диск");
@@ -222,8 +222,8 @@ export default function DiskPage() {
         <div className="diskError">
           <AlertTriangle />
           <div>
-            <b>Не удалось получить инвентаризацию дисков</b>
-            <span>{error}. Проверьте host-side агент и read-only подключение Unix-сокета к контейнеру.</span>
+            <b>Ошибка операции с диском или инвентаризации</b>
+            <span>{error}. Проверьте host-side агент и подключение Unix-сокета к контейнеру.</span>
           </div>
         </div>
       )}
