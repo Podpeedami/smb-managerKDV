@@ -15,7 +15,8 @@ import {
   Moon,
   ChevronRight,
   LockKeyhole,
-  LogOut
+  LogOut,
+  Settings
 } from 'lucide-react';
 import './style.css';
 
@@ -622,6 +623,7 @@ function SharesPage({
 }) {
   const [modal, setModal] = useState(false);
   const [selected, setSelected] = useState(null);
+  const [selectedSettings, setSelectedSettings] = useState(null);
 
   const list = Object.entries(shares);
 
@@ -662,7 +664,7 @@ function SharesPage({
                   onClick={async () => {
                     if (
                       confirm(
-                        'Удалить SMB-папку и её содержимое?'
+                        'Удалить SMB-ресурс из Samba? Файлы на диске останутся без изменений.'
                       )
                     ) {
                       await api(
@@ -708,6 +710,17 @@ function SharesPage({
               <button
                 className="manage"
                 onClick={() =>
+                  setSelectedSettings([name, share])
+                }
+              >
+                <Settings />
+                Настройки папки
+                <ChevronRight />
+              </button>
+
+              <button
+                className="manage"
+                onClick={() =>
                   setSelected([
                     name,
                     share
@@ -741,7 +754,116 @@ function SharesPage({
           reload={reload}
         />
       )}
+
+      {selectedSettings && (
+        <ShareSettingsModal
+          share={selectedSettings}
+          close={() => setSelectedSettings(null)}
+          reload={reload}
+        />
+      )}
     </>
+  );
+}
+
+
+function ShareSettingsModal({ share, close, reload }) {
+  const [name, shareData] = share;
+  const current = shareData.settings || {};
+  const [browseable, setBrowseable] = useState(current.browseable ?? true);
+  const [oplocks, setOplocks] = useState(current.oplocks ?? true);
+  const [level2Oplocks, setLevel2Oplocks] = useState(current.level2_oplocks ?? true);
+  const [strictLocking, setStrictLocking] = useState(current.strict_locking ?? false);
+  const [createMask, setCreateMask] = useState(current.create_mask || '0660');
+  const [directoryMask, setDirectoryMask] = useState(current.directory_mask || '0770');
+  const [smbEncrypt, setSmbEncrypt] = useState(current.smb_encrypt || 'off');
+  const [saving, setSaving] = useState(false);
+
+  async function submit(event) {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      await api('/shares/' + encodeURIComponent(name) + '/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          browseable,
+          oplocks,
+          level2_oplocks: level2Oplocks,
+          strict_locking: strictLocking,
+          create_mask: createMask,
+          directory_mask: directoryMask,
+          smb_encrypt: smbEncrypt
+        })
+      });
+      await reload();
+      close();
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal title={'Настройки · ' + name} onClose={close}>
+      <form onSubmit={submit}>
+        <label className="checkbox">
+          <input type="checkbox" checked={browseable} onChange={(e) => setBrowseable(e.target.checked)} />
+          Показывать папку при просмотре сети (browseable)
+        </label>
+        <label className="checkbox">
+          <input type="checkbox" checked={oplocks} onChange={(e) => setOplocks(e.target.checked)} />
+          Opportunistic locking (oplocks)
+        </label>
+        <label className="checkbox">
+          <input type="checkbox" checked={level2Oplocks} onChange={(e) => setLevel2Oplocks(e.target.checked)} />
+          Level 2 oplocks (кэширование чтения)
+        </label>
+        <label className="checkbox">
+          <input type="checkbox" checked={strictLocking} onChange={(e) => setStrictLocking(e.target.checked)} />
+          Строгая проверка блокировок (strict locking)
+        </label>
+
+        <label>
+          Маска создаваемых файлов
+          <select value={createMask} onChange={(e) => setCreateMask(e.target.value)}>
+            <option value="0600">0600 — владелец: чтение/запись</option>
+            <option value="0640">0640 — владелец RW, группа R</option>
+            <option value="0660">0660 — владелец/группа RW</option>
+            <option value="0664">0664 — владелец/группа RW, остальные R</option>
+            <option value="0666">0666 — чтение/запись всем (с учётом ACL)</option>
+          </select>
+        </label>
+        <label>
+          Маска создаваемых каталогов
+          <select value={directoryMask} onChange={(e) => setDirectoryMask(e.target.value)}>
+            <option value="0700">0700 — только владелец</option>
+            <option value="0750">0750 — владелец RWX, группа RX</option>
+            <option value="0770">0770 — владелец/группа RWX</option>
+            <option value="0775">0775 — владелец/группа RWX, остальные RX</option>
+            <option value="0777">0777 — полный доступ (с учётом ACL)</option>
+          </select>
+        </label>
+        <label>
+          Шифрование SMB
+          <select value={smbEncrypt} onChange={(e) => setSmbEncrypt(e.target.value)}>
+            <option value="off">Выключено</option>
+            <option value="desired">По запросу клиента</option>
+            <option value="required">Обязательно</option>
+          </select>
+        </label>
+        <div className="path">
+          Параметры применяются только к этой SMB-папке. Шифрование может снизить скорость и потребовать поддержки со стороны клиента. Oplocks влияют на кэширование, но не гарантируют ускорение передачи.
+        </div>
+        <div className="actions">
+          <button type="button" className="ghost" onClick={close}>Отмена</button>
+          <button className="primary" disabled={saving}>
+            <Settings />
+            {saving ? 'Применение...' : 'Сохранить'}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
