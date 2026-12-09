@@ -191,7 +191,7 @@ function App({ onLogout }) {
 
   const load = async () => {
     try {
-      const [usersData, sharesData, infoData] =
+      const [usersData, sharesData, infoData, storagesData] =
         await Promise.all([
           api('/users'),
           api('/shares'),
