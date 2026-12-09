@@ -4,6 +4,7 @@ import {
   LayoutDashboard,
   Users,
   FolderOpen,
+  HardDrive,
   Plus,
   Trash2,
   KeyRound,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react';
 import './style.css';
 import FileManager from './FileManager';
+import StoragePage from './StoragePage';
 
 const API = '/api';
 
@@ -232,7 +234,8 @@ function App({ onLogout }) {
     ['dashboard', 'Обзор', LayoutDashboard],
     ['users', 'Пользователи', Users],
     ['shares', 'SMB-папки', FolderOpen],
-    ['files', 'Файлы', FolderOpen]
+    ['files', 'Файлы', FolderOpen],
+    ['storages', 'Хранилища', HardDrive]
   ];
 
   return (
@@ -322,6 +325,8 @@ function App({ onLogout }) {
               storages={storages}
               reload={load}
             />
+          ) : page === 'storages' ? (
+            <StoragePage />
           ) : (
             <FileManager storages={storages} />
           )}

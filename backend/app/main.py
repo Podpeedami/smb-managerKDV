@@ -2,6 +2,7 @@ import json
 import os
 import re
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -127,6 +128,111 @@ def available_roots():
             "path": str(root),
             "available": True,
         })
+    return result
+
+
+def _unescape_mountinfo(value: str) -> str:
+    """Decode the octal escapes used for paths in /proc/self/mountinfo."""
+    return re.sub(
+        r"\\([0-7]{3})",
+        lambda match: chr(int(match.group(1), 8)),
+        value,
+    )
+
+
+def _mount_details(path: Path):
+    """Return the most specific container-visible mount containing path."""
+    matches = []
+    try:
+        lines = Path("/proc/self/mountinfo").read_text().splitlines()
+    except OSError:
+        return None
+
+    for line in lines:
+        try:
+            left, right = line.split(" - ", 1)
+            fields = left.split()
+            filesystem_fields = right.split()
+            if len(fields) < 5 or len(filesystem_fields) < 2:
+                continue
+            mountpoint = Path(_unescape_mountinfo(fields[4]))
+            if path == mountpoint or mountpoint in path.parents:
+                matches.append({
+                    "mount_target": str(mountpoint),
+                    "mount_source": _unescape_mountinfo(filesystem_fields[1]),
+                    "filesystem": filesystem_fields[0],
+                    "device_id": fields[2],
+                    "is_mountpoint": path == mountpoint,
+                    "mount_root": _unescape_mountinfo(fields[3]),
+                })
+        except (ValueError, IndexError):
+            continue
+
+    return max(matches, key=lambda item: len(item["mount_target"])) if matches else None
+
+
+def storage_statistics():
+    """Report configured roots, including unavailable additional mounts."""
+    checked_at = datetime.now(timezone.utc).isoformat()
+    result = []
+
+    for storage_id, name, configured_root in configured_roots():
+        item = {
+            "id": storage_id,
+            "name": name,
+            "path": str(configured_root),
+            "available": False,
+            "reason": None,
+            "filesystem": None,
+            "mount_target": None,
+            "mount_source": None,
+            "device_id": None,
+            "is_mountpoint": False,
+            "total_bytes": None,
+            "used_bytes": None,
+            "free_bytes": None,
+            "available_bytes": None,
+            "used_percent": None,
+            "checked_at": checked_at,
+        }
+
+        try:
+            root = configured_root.resolve()
+            if not root.is_dir():
+                item["reason"] = "Каталог хранилища отсутствует"
+                result.append(item)
+                continue
+            if storage_id != "primary" and not os.path.ismount(root):
+                item["reason"] = "Точка монтирования отсутствует"
+                result.append(item)
+                continue
+
+            mount = _mount_details(root)
+            if mount:
+                item.update(mount)
+
+            stats = os.statvfs(root)
+            block_size = stats.f_frsize or stats.f_bsize
+            total_bytes = stats.f_blocks * block_size
+            free_bytes = stats.f_bfree * block_size
+            available_bytes = stats.f_bavail * block_size
+            used_bytes = max(0, total_bytes - free_bytes)
+
+            item.update({
+                "available": True,
+                "reason": None,
+                "total_bytes": total_bytes,
+                "used_bytes": used_bytes,
+                "free_bytes": free_bytes,
+                "available_bytes": available_bytes,
+                "used_percent": round(used_bytes * 100 / (used_bytes + available_bytes), 1)
+                    if used_bytes + available_bytes else 0,
+            })
+        except OSError:
+            item["reason"] = "Не удалось прочитать файловую систему"
+
+        result.append(item)
+
     return result
 
 
@@ -326,6 +432,11 @@ def info(_: None = Depends(auth)):
 @app.get("/api/storages")
 def list_storages(_: None = Depends(auth)):
     return available_roots()
+
+
+@app.get("/api/storages/stats")
+def get_storage_statistics(_: None = Depends(auth)):
+    return storage_statistics()
 
 
 @app.get("/api/users")
