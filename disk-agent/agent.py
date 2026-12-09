@@ -67,7 +67,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(405)
 
     def log_message(self, fmt, *args):
-        print("%s - %s" % (self.address_string(), fmt % args), flush=True)
+        # Unix-domain socket client_address is a string, not an IP tuple.
+        print(fmt % args, flush=True)
 
 
 class ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
