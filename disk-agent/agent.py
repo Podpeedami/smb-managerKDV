@@ -195,7 +195,7 @@ def prepare_disk(data):
         raise AgentError(409, "The target mount directory already exists and is not empty")
     target.mkdir(parents=True, exist_ok=True)
 
-    entry = f"UUID={uuid} {target} ext4 defaults,nofail,x-systemd.device-timeout=10 0 2"
+    entry = f"UUID={uuid} {target} ext4 noauto,nofail,x-systemd.device-timeout=10 0 2"
     try:
         with FSTAB.open("a+", encoding="utf-8") as fstab:
             fcntl.flock(fstab.fileno(), fcntl.LOCK_EX)
@@ -292,8 +292,33 @@ class ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamSe
     allow_reuse_address = True
 
 
+def restore_managed_mounts():
+    try:
+        lines = FSTAB.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise RuntimeError("Unable to read fstab during managed disk startup") from exc
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        fields = stripped.split()
+        if len(fields) < 4 or not fields[0].startswith("UUID=") or fields[2] != "ext4":
+            continue
+        uuid = fields[0][5:]
+        target = Path(fields[1])
+        options = set(fields[3].split(","))
+        if not UUID_RE.fullmatch(uuid) or target.parent != MOUNT_ROOT or target.name != uuid or "noauto" not in options:
+            continue
+        try:
+            unit_name = command([SYSTEMD_ESCAPE, "--path", "--suffix=mount", str(target)], timeout=10)
+            command([SYSTEMCTL, "start", unit_name], timeout=60)
+        except AgentError as exc:
+            print(f"Managed disk {uuid} was not mounted: {exc}", flush=True)
+
+
 def main():
     os.makedirs(SOCKET_DIR, mode=0o750, exist_ok=True)
+    restore_managed_mounts()
     try:
         if not stat.S_ISSOCK(os.stat(SOCKET_PATH).st_mode):
             raise RuntimeError(f"Refusing to replace non-socket: {SOCKET_PATH}")
