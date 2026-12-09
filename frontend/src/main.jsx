@@ -1034,54 +1034,53 @@ function AccessModal({
         </span>
       </div>
 
-      <div className="accessList">
-        {Object.entries(
-          shareData.access || {}
-        ).map(([user, access]) => (
-          <div
-            className="accessRow"
-            key={user}
-          >
-            <div className="user grow">
-              <div className="avatar small">
-                {user[0].toUpperCase()}
-              </div>
-
-              <b>{user}</b>
-            </div>
-
-            <span
-              className={'mode ' + access}
-            >
-              {access === 'RW'
-                ? 'Чтение + запись'
-                : 'Только чтение'}
-            </span>
-
-            <button
-              className="danger"
-              onClick={async () => {
-                await api(
-                  '/shares/' +
-                    encodeURIComponent(name) +
-                    '/access/' +
-                    encodeURIComponent(user),
-                  {
-                    method: 'DELETE'
-                  }
-                );
-
-                reload();
-                close();
-              }}
-            >
-              <Trash2 />
-            </button>
+      <section className="aclSection">
+        <div className="aclSectionHead">
+          <div>
+            <h3>Назначенные пользователи</h3>
+            <p>Права доступа к этому сетевому ресурсу</p>
           </div>
-        ))}
-      </div>
+          <span className="aclCount">
+            {Object.keys(shareData.access || {}).length}
+          </span>
+        </div>
+
+        <div className="accessList">
+          {Object.entries(shareData.access || {}).length ? (
+            Object.entries(shareData.access || {}).map(([user, access]) => (
+              <div className="accessRow" key={user}>
+                <div className="user grow">
+                  <div className="avatar small">{user[0].toUpperCase()}</div>
+                  <b>{user}</b>
+                </div>
+                <span className={'mode ' + access}>
+                  {access === 'RW' ? 'Чтение + запись' : 'Только чтение'}
+                </span>
+                <button
+                  className="danger"
+                  title={'Убрать доступ пользователя ' + user}
+                  onClick={async () => {
+                    await api(
+                      '/shares/' + encodeURIComponent(name) +
+                      '/access/' + encodeURIComponent(user),
+                      { method: 'DELETE' }
+                    );
+                    await reload();
+                    close();
+                  }}
+                >
+                  <Trash2 />
+                </button>
+              </div>
+            ))
+          ) : (
+            <div className="aclEmpty">Пользователям пока не назначен доступ.</div>
+          )}
+        </div>
+      </section>
 
       <form
+        className="aclForm"
         onSubmit={async (event) => {
           event.preventDefault();
 
@@ -1101,20 +1100,12 @@ function AccessModal({
           setSaving(true);
           try {
             await api(
-              '/shares/' +
-                encodeURIComponent(name) +
-                '/access',
+              '/shares/' + encodeURIComponent(name) + '/access',
               {
                 method: 'PUT',
-                body: JSON.stringify({
-                  username,
-                  access: mode,
-                  recursive,
-                  inherit
-                })
+                body: JSON.stringify({ username, access: mode, recursive, inherit })
               }
             );
-
             await reload();
             close();
           } catch (error) {
@@ -1124,73 +1115,79 @@ function AccessModal({
           }
         }}
       >
-        <div className="aclOptions">
-          <div className="path">
-            Можно выбрать нового или уже добавленного пользователя: для существующего пользователя это обновит RO/RW и повторно применит ACL.
+        <section className="aclSection aclSettings">
+          <div className="aclSectionHead">
+            <div>
+              <h3>Параметры применения</h3>
+              <p>Выберите, к каким объектам применить выбранные права</p>
+            </div>
           </div>
-          <label className="checkbox">
+
+          <label className="aclOption">
             <input
               type="checkbox"
               checked={recursive}
               onChange={(event) => setRecursive(event.target.checked)}
             />
-            Применить права ко всем существующим файлам и подпапкам (рекурсивно)
+            <span className="aclOptionText">
+              <strong>Применить к существующим файлам и подпапкам</strong>
+              <small>Рекурсивно обновить ACL во всём содержимом ресурса. Может занять некоторое время.</small>
+            </span>
           </label>
-          <label className="checkbox">
+
+          <label className="aclOption">
             <input
               type="checkbox"
               checked={inherit}
               onChange={(event) => setInherit(event.target.checked)}
             />
-            Наследовать права для новых файлов и папок
+            <span className="aclOptionText">
+              <strong>Наследовать права для новых файлов и папок</strong>
+              <small>Настроить ACL по умолчанию для новых объектов. Маски Samba могут дополнительно ограничивать итоговые права.</small>
+            </span>
           </label>
-          <div className="path">
-            Без рекурсивного применения права изменятся только у корневой папки. Наследование настраивает ACL по умолчанию для новых объектов; маски Samba могут дополнительно ограничивать итоговые права.
+
+          {!recursive && (
+            <div className="aclNotice">
+              Без рекурсивного применения изменятся права только корневой папки ресурса.
+            </div>
+          )}
+        </section>
+
+        <section className="aclSection aclAssign">
+          <div className="aclSectionHead">
+            <div>
+              <h3>Назначить доступ</h3>
+              <p>Можно выбрать нового или уже добавленного пользователя. Для существующего пользователя права RO/RW будут обновлены.</p>
+            </div>
           </div>
-        </div>
-        <div className="accessForm">
-          <select
-            value={username}
-            onChange={(event) =>
-              setUsername(event.target.value)
-            }
-            required
-          >
-            <option value="">
-              Пользователь
-            </option>
 
-            {users
-              .map((user) => (
-                <option
-                  key={user}
-                  value={user}
-                >
-                  {user}
-                </option>
+          <div className="accessForm">
+            <select
+              value={username}
+              onChange={(event) => setUsername(event.target.value)}
+              required
+            >
+              <option value="">Пользователь</option>
+              {users.map((user) => (
+                <option key={user} value={user}>{user}</option>
               ))}
-          </select>
+            </select>
 
-          <select
-            value={mode}
-            onChange={(event) =>
-              setMode(event.target.value)
-            }
-          >
-            <option value="RW">
-              Чтение + запись
-            </option>
+            <select
+              value={mode}
+              onChange={(event) => setMode(event.target.value)}
+            >
+              <option value="RW">Чтение + запись</option>
+              <option value="RO">Только чтение</option>
+            </select>
 
-            <option value="RO">
-              Только чтение
-            </option>
-          </select>
-
-          <button className="primary" disabled={saving}>
-            <Plus />
-            {saving ? 'Применение...' : 'Добавить / применить'}
-          </button>
-        </div>
+            <button className="primary" disabled={saving}>
+              <Plus />
+              {saving ? 'Применение...' : 'Добавить / применить'}
+            </button>
+          </div>
+        </section>
       </form>
     </Modal>
   );
