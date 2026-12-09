@@ -1,3 +1,4 @@
+import grp
 import json
 import os
 import re
@@ -26,11 +27,20 @@ SERVER_NAME = os.getenv("SMB_SERVER_NAME", "SMB-SERVER")
 
 USER_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 SHARE_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
+GROUP_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 
 
 class UserCreate(BaseModel):
     username: str
     password: str = Field(min_length=4, max_length=128)
+
+
+class GroupCreate(BaseModel):
+    name: str
+
+
+class GroupMemberChange(BaseModel):
+    username: str
 
 
 class PasswordChange(BaseModel):
@@ -83,7 +93,7 @@ def auth(x_admin_token: str | None = Header(default=None)):
 
 def load_state():
     if not STATE_FILE.exists():
-        return {"users": [], "shares": {}}
+        return {"users": [], "shares": {}, "groups": []}
     try:
         return json.loads(STATE_FILE.read_text())
     except Exception:
@@ -100,6 +110,11 @@ def save_state(state):
 def validate_user(username):
     if not USER_RE.fullmatch(username):
         raise HTTPException(400, "Invalid username")
+
+
+def validate_group(name):
+    if not GROUP_RE.fullmatch(name):
+        raise HTTPException(400, "Invalid group name")
 
 
 def validate_share(name):
@@ -267,6 +282,42 @@ def user_exists(username):
     return subprocess.run(
         ["id", "-u", username], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     ).returncode == 0
+
+
+def allocate_group_gid():
+    used = {item.gr_gid for item in grp.getgrall()}
+    for gid in range(30000, 60000):
+        if gid not in used:
+            return gid
+    raise HTTPException(500, "No free GID available in the managed group range")
+
+
+def system_group_exists(name):
+    try:
+        grp.getgrnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def managed_groups(state):
+    result = []
+    for item in state.get("groups", []):
+        name = item.get("name") if isinstance(item, dict) else item
+        if not name:
+            continue
+        try:
+            system_group = grp.getgrnam(name)
+        except KeyError:
+            result.append({"name": name, "gid": item.get("gid") if isinstance(item, dict) else None, "members": item.get("members", []) if isinstance(item, dict) else [], "available": False})
+            continue
+        result.append({
+            "name": name,
+            "gid": system_group.gr_gid,
+            "members": sorted(set(system_group.gr_mem)),
+            "available": True,
+        })
+    return result
 
 
 def ensure_samba_user(username, password):
@@ -472,6 +523,9 @@ def delete_user(username: str, _: None = Depends(auth)):
     state = load_state()
     if username not in state["users"]:
         raise HTTPException(404, "User not found")
+    for group in state.get("groups", []):
+        if isinstance(group, dict):
+            group["members"] = [member for member in group.get("members", []) if member != username]
     for share in state["shares"].values():
         share.get("access", {}).pop(username, None)
         path = safe_path(share["path"], "share", share.get("storage", "primary"))
@@ -481,6 +535,102 @@ def delete_user(username: str, _: None = Depends(auth)):
     save_state(state)
     render_shares(state)
     return {"ok": True}
+
+
+@app.get("/api/groups")
+def list_groups(_: None = Depends(auth)):
+    return managed_groups(load_state())
+
+
+@app.post("/api/groups")
+def create_group(data: GroupCreate, _: None = Depends(auth)):
+    validate_group(data.name)
+    state = load_state()
+    groups = state.setdefault("groups", [])
+    if any((item.get("name") if isinstance(item, dict) else item) == data.name for item in groups):
+        raise HTTPException(409, "Group already exists")
+    if system_group_exists(data.name):
+        raise HTTPException(409, "A system group with this name already exists")
+    try:
+        gid = allocate_group_gid()
+        run(["groupadd", "-g", str(gid), "--", data.name])
+        groups.append({"name": data.name, "gid": gid, "members": []})
+        save_state(state)
+    except Exception as exc:
+        subprocess.run(["groupdel", data.name], capture_output=True, text=True)
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(500, "Unable to create group") from exc
+    return next(item for item in managed_groups(state) if item["name"] == data.name)
+
+
+@app.delete("/api/groups/{name}")
+def delete_group(name: str, _: None = Depends(auth)):
+    validate_group(name)
+    state = load_state()
+    groups = state.setdefault("groups", [])
+    entry = next((item for item in groups if (item.get("name") if isinstance(item, dict) else item) == name), None)
+    if entry is None:
+        raise HTTPException(404, "Managed group not found")
+    try:
+        system_group = grp.getgrnam(name)
+    except KeyError:
+        system_group = None
+    if system_group and system_group.gr_mem:
+        raise HTTPException(409, "Group still has members")
+    if system_group:
+        result = subprocess.run(["groupdel", name], capture_output=True, text=True)
+        if result.returncode:
+            raise HTTPException(500, result.stderr.strip() or "groupdel failed")
+    state["groups"] = [item for item in groups if (item.get("name") if isinstance(item, dict) else item) != name]
+    save_state(state)
+    return {"ok": True}
+
+
+@app.post("/api/groups/{name}/members")
+def add_group_member(name: str, data: GroupMemberChange, _: None = Depends(auth)):
+    validate_group(name)
+    validate_user(data.username)
+    state = load_state()
+    if data.username not in state["users"]:
+        raise HTTPException(404, "User not found")
+    entry = next((item for item in state.get("groups", []) if (item.get("name") if isinstance(item, dict) else item) == name), None)
+    if entry is None:
+        raise HTTPException(404, "Managed group not found")
+    if not system_group_exists(name):
+        raise HTTPException(409, "System group is unavailable")
+    result = subprocess.run(["usermod", "-aG", name, data.username], capture_output=True, text=True)
+    if result.returncode:
+        raise HTTPException(500, result.stderr.strip() or "usermod failed")
+    if isinstance(entry, str):
+        entry = {"name": name, "gid": grp.getgrnam(name).gr_gid, "members": []}
+        state["groups"] = [entry if item == name else item for item in state["groups"]]
+    entry.setdefault("members", [])
+    if data.username not in entry["members"]:
+        entry["members"].append(data.username)
+    save_state(state)
+    return next(item for item in managed_groups(state) if item["name"] == name)
+
+
+@app.delete("/api/groups/{name}/members/{username}")
+def remove_group_member(name: str, username: str, _: None = Depends(auth)):
+    validate_group(name)
+    validate_user(username)
+    state = load_state()
+    entry = next((item for item in state.get("groups", []) if (item.get("name") if isinstance(item, dict) else item) == name), None)
+    if entry is None:
+        raise HTTPException(404, "Managed group not found")
+    if not system_group_exists(name):
+        raise HTTPException(409, "System group is unavailable")
+    result = subprocess.run(["gpasswd", "-d", username, name], capture_output=True, text=True)
+    if result.returncode:
+        raise HTTPException(500, result.stderr.strip() or "gpasswd failed")
+    if isinstance(entry, str):
+        entry = {"name": name, "gid": grp.getgrnam(name).gr_gid, "members": []}
+        state["groups"] = [entry if item == name else item for item in state["groups"]]
+    entry["members"] = [member for member in entry.get("members", []) if member != username]
+    save_state(state)
+    return next(item for item in managed_groups(state) if item["name"] == name)
 
 
 @app.get("/api/shares")
