@@ -69,9 +69,12 @@ function PartitionRow({ partition }) {
   );
 }
 
-function DiskCard({ device }) {
+function DiskCard({ device, onPrepare, preparing }) {
   const partitions = Array.isArray(device.children) ? device.children : [];
   const uninitialized = !device.fstype && partitions.length === 0;
+  const allNodes = [device, ...partitions];
+  const hasMounts = allNodes.some((item) => (item.mountpoints || []).some(Boolean));
+  const canPrepare = device.type === "disk" && !device.ro && !device.rm && !hasMounts;
   return (
     <article className="diskCard">
       <div className="diskCardHead">
@@ -93,6 +96,19 @@ function DiskCard({ device }) {
           ))}
         </div>
       )}
+      {device.type === "disk" && (
+        <div className="diskActions">
+          <button
+            className="danger"
+            onClick={() => onPrepare(device)}
+            disabled={!canPrepare || preparing}
+            title={!canPrepare ? "Диск смонтирован, доступен только для чтения или является съёмным" : "Создать GPT, ext4 и смонтировать диск"}
+          >
+            {preparing ? "Подготовка диска..." : "Подготовить диск"}
+          </button>
+          <span>Операция полностью удалит текущую разметку и данные на диске.</span>
+        </div>
+      )}
     </article>
   );
 }
@@ -102,6 +118,8 @@ export default function DiskPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
+  const [preparingDevice, setPreparingDevice] = useState("");
+  const [operationMessage, setOperationMessage] = useState("");
 
   const load = useCallback(async (background = false) => {
     if (background) setRefreshing(true);
@@ -131,6 +149,47 @@ export default function DiskPage() {
     load();
   }, [load]);
 
+  const prepareDisk = useCallback(async (device) => {
+    const path = device.path || device.name;
+    const accepted = window.confirm(
+      \`ВНИМАНИЕ: диск \${path} (\${formatBytes(device.size)}) будет полностью очищен.\n\n\` +
+      "Будут удалены таблица разделов и все данные. Будет создан GPT, один раздел ext4 и постоянное монтирование.\n\nПродолжить?"
+    );
+    if (!accepted) return;
+    const phrase = window.prompt(\`Для подтверждения введите точно: FORMAT \${path}\`);
+    if (phrase !== \`FORMAT \${path}\`) {
+      setOperationMessage("Подготовка отменена: подтверждающая фраза не совпала.");
+      return;
+    }
+
+    setPreparingDevice(path);
+    setOperationMessage("");
+    setError("");
+    try {
+      const response = await fetch(API + "/disks/prepare", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-admin-token": localStorage.getItem("smb_token") || ""
+        },
+        body: JSON.stringify({
+          device: path,
+          expected_serial: device.serial ?? null,
+          expected_size: device.size,
+          confirm: phrase
+        })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.detail || body.message || \`HTTP \${response.status}\`);
+      setOperationMessage(\`Диск подготовлен: \${body.partition}, ext4 UUID \${body.uuid}, точка монтирования \${body.mountpoint}.\`);
+      await load(true);
+    } catch (err) {
+      setError(err.message || "Не удалось подготовить диск");
+    } finally {
+      setPreparingDevice("");
+    }
+  }, [load]);
+
   const disks = inventory?.devices || [];
   const partitionCount = disks.reduce(
     (total, disk) => total + (disk.children?.length || 0),
@@ -153,10 +212,11 @@ export default function DiskPage() {
       <div className="diskReadOnlyNotice">
         <ShieldCheck />
         <div>
-          <b>Режим только чтение</b>
-          <span>Здесь можно просматривать диски. Изменение разметки и файловых систем пока недоступно.</span>
+          <b>Защищённое управление дисками</b>
+          <span>Системный диск, смонтированные и съёмные устройства защищены. Подготовка выбранного диска необратимо удаляет все его данные и требует двух подтверждений.</span>
         </div>
       </div>
+      {operationMessage && <div className="diskSuccess"><CheckCircle2 />{operationMessage}</div>}
 
       {error && (
         <div className="diskError">
@@ -176,12 +236,12 @@ export default function DiskPage() {
             <div><span>Дисков</span><b>{disks.length}</b></div>
             <div><span>Разделов</span><b>{partitionCount}</b></div>
             <div><span>Версия схемы</span><b>{inventory.schema_version}</b></div>
-            <div><span>Источник</span><b>{inventory.read_only ? 'Read-only агент' : 'Неизвестен'}</b></div>
+            <div><span>Источник</span><b>{'Host-side агент'}</b></div>
           </div>
           {disks.length ? (
             <div className="diskGrid">
               {disks.map((device) => (
-                <DiskCard key={device.path || device.name} device={device} />
+                <DiskCard key={device.path || device.name} device={device} onPrepare={prepareDisk} preparing={preparingDevice === (device.path || device.name)} />
               ))}
             </div>
           ) : (
@@ -194,7 +254,7 @@ export default function DiskPage() {
 
       <div className="diskFootnote">
         <CheckCircle2 />
-        Инвентаризация выполняется фиксированной командой lsblk. Контейнер не получает доступ к устройствам /dev.
+        Инвентаризация выполняется фиксированной командой lsblk. Операции выполняет ограниченный host-side агент; контейнер не получает доступ к /dev.
       </div>
     </div>
   );
