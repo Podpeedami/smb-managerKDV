@@ -16,10 +16,10 @@ Commands are fixed absolute executable paths with fixed arguments. No shell is u
 
 - Unix socket only: `/run/smb-disk-agent/agent.sock`.
 - Socket directory is root-owned `0750`; socket is root-owned `0660`.
-- Agent runs as root because partitioning and mounting require host privileges, but systemd retains filesystem, kernel, namespace, and capability restrictions.
+- Agent runs as root for block-device preparation, but it does not mount filesystems directly and has no CAP_SYS_ADMIN. systemd retains filesystem, kernel, namespace, and capability restrictions.
 - The service receives write access only to `/dev`, `/etc/fstab`, and `/mnt/smb-manager`; it does not expose a general shell.
-- `PrivateMounts=no` and a shared mount root are required so host mounts are visible to Docker's `rshared` bind mount.
-- Do not add privileged mode, host devices, or `/dev` mounts to the SMB Manager container. `CAP_SYS_ADMIN` belongs only to this narrow host agent.
+- A separate, fixed-purpose `smb-disk-mount-root.service` creates the shared mount root in the host namespace. The agent asks PID 1 to start the UUID-based mount unit generated from fstab; this avoids mount-namespace propagation problems.
+- Do not add privileged mode, host devices, or `/dev` mounts to the SMB Manager container. The disk agent does not receive CAP_SYS_ADMIN.
 
 ## Install on Debian 13
 
@@ -27,7 +27,7 @@ Install the required host tools:
 
 ```bash
 apt-get update
-apt-get install -y util-linux gdisk e2fsprogs
+apt-get install -y util-linux gdisk parted e2fsprogs
 ```
 
 Copy this directory to the VM, then install:
@@ -36,8 +36,9 @@ Copy this directory to the VM, then install:
 install -d -m 0755 /opt/smb-disk-agent
 install -m 0755 agent.py /opt/smb-disk-agent/agent.py
 install -m 0644 smb-disk-agent.service /etc/systemd/system/smb-disk-agent.service
+install -m 0644 smb-disk-mount-root.service /etc/systemd/system/smb-disk-mount-root.service
 systemctl daemon-reload
-systemctl enable --now smb-disk-agent
+systemctl enable --now smb-disk-mount-root.service smb-disk-agent.service
 systemctl status --no-pager smb-disk-agent
 ```
 
