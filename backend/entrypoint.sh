@@ -41,6 +41,22 @@ except Exception:
 for u in state.get("users", []):
     if subprocess.run(["id", "-u", u], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
         subprocess.run(["useradd", "-M", "-s", "/usr/sbin/nologin", u], check=False)
+for item in state.get("groups", []):
+    name = item.get("name") if isinstance(item, dict) else item
+    gid = item.get("gid") if isinstance(item, dict) else None
+    if not name:
+        continue
+    exists = subprocess.run(["getent", "group", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    if not exists:
+        command = ["groupadd"]
+        if gid is not None:
+            command += ["-g", str(gid)]
+        command += ["--", name]
+        subprocess.run(command, check=False)
+    members = item.get("members", []) if isinstance(item, dict) else []
+    for member in members:
+        if member in state.get("users", []):
+            subprocess.run(["usermod", "-aG", name, member], check=False)
 PY2
 fi
 
