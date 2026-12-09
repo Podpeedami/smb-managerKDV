@@ -18,7 +18,7 @@ Commands are fixed absolute executable paths with fixed arguments. No shell is u
 - Socket directory is root-owned `0750`; socket is root-owned `0660`.
 - Agent runs as root and has a bounded CAP_SYS_ADMIN capability for partition-table ioctls. Direct mount syscalls are denied with SystemCallFilter; filesystems are mounted by a generated systemd mount unit in the host namespace. Filesystem, kernel, namespace, and capability restrictions remain enabled.
 - The service receives write access only to `/dev`, `/etc/fstab`, and `/mnt/smb-manager`; it does not expose a general shell.
-- A separate, fixed-purpose `smb-disk-mount-root.service` creates the shared mount root in the host namespace. The agent asks PID 1 to start the UUID-based mount unit generated from fstab; this avoids mount-namespace propagation problems.
+- A separate, fixed-purpose `smb-disk-mount-root.service` creates the shared mount root in the host namespace. The agent asks PID 1 to start the UUID-based mount unit generated from fstab; this avoids mount-namespace propagation problems. Managed entries use `noauto` so they cannot race the shared mount-root setup during early boot. Once the root is ready, the agent restores those UUID mounts before Docker starts.
 - Do not add privileged mode, host devices, or `/dev` mounts to the SMB Manager container. The disk agent is not given mount syscalls or host mount-namespace access. The SMB Manager container receives no capabilities.
 
 ## Install on Debian 13
