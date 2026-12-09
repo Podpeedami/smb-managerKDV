@@ -193,10 +193,10 @@ def render_shares(state):
                     "    read only = no",
                     "    force user = nobody",
                     "    force group = nogroup",
-                    "    create mask = 0666",
-                    "    force create mode = 0660",
-                    "    directory mask = 0777",
-                    "    force directory mode = 0770",
+                    f"    create mask = {create_mask}",
+                    "    force create mode = 0000",
+                    f"    directory mask = {directory_mask}",
+                    "    force directory mode = 0000",
                 ]
             else:
                 lines.append("    read only = yes")
