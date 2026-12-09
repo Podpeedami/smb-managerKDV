@@ -364,9 +364,18 @@ def update_share_settings(name: str, data: ShareSettings, _: None = Depends(auth
     share = state["shares"].get(name)
     if not share:
         raise HTTPException(404, "Share not found")
+    previous_settings = share.get("settings")
     share["settings"] = data.model_dump()
-    render_shares(state)
-    save_state(state)
+    try:
+        save_state(state)
+        render_shares(state)
+    except Exception:
+        if previous_settings is None:
+            share.pop("settings", None)
+        else:
+            share["settings"] = previous_settings
+        save_state(state)
+        raise
     return share["settings"]
 
 
