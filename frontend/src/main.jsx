@@ -16,7 +16,8 @@ import {
   ChevronRight,
   LockKeyhole,
   LogOut,
-  Settings
+  Settings,
+  FileText
 } from 'lucide-react';
 import './style.css';
 
@@ -624,6 +625,7 @@ function SharesPage({
   const [modal, setModal] = useState(false);
   const [selected, setSelected] = useState(null);
   const [selectedSettings, setSelectedSettings] = useState(null);
+  const [selectedAcl, setSelectedAcl] = useState(null);
 
   const list = Object.entries(shares);
 
@@ -730,6 +732,15 @@ function SharesPage({
                 Управление доступом
                 <ChevronRight />
               </button>
+
+              <button
+                className="manage"
+                onClick={() => setSelectedAcl([name, share])}
+              >
+                <FileText />
+                Фактические ACL
+                <ChevronRight />
+              </button>
             </div>
           ))}
         </div>
@@ -762,7 +773,93 @@ function SharesPage({
           reload={reload}
         />
       )}
+
+      {selectedAcl && (
+        <AclModal
+          share={selectedAcl}
+          close={() => setSelectedAcl(null)}
+        />
+      )}
     </>
+  );
+}
+
+
+
+function AclModal({ share, close }) {
+  const [name, shareData] = share;
+  const [recursive, setRecursive] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError('');
+    setResult(null);
+
+    api(
+      '/shares/' + encodeURIComponent(name) +
+      '/acl?recursive=' + (recursive ? 'true' : 'false')
+    )
+      .then((data) => {
+        if (active) setResult(data);
+      })
+      .catch((err) => {
+        if (active) setError(err.message || 'Не удалось прочитать ACL');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [name, recursive]);
+
+  return (
+    <Modal title={'Фактические ACL · ' + name} onClose={close}>
+      <div className="aclViewer">
+        <div className="path">
+          <b>Путь:</b> {shareData.path || shareData.name || name}
+        </div>
+
+        <label className="checkbox aclRecursiveToggle">
+          <input
+            type="checkbox"
+            checked={recursive}
+            onChange={(event) => setRecursive(event.target.checked)}
+          />
+          Показать ACL вложенных файлов и папок (до 200 объектов)
+        </label>
+
+        {loading && <div className="aclViewerMessage">Чтение ACL...</div>}
+        {error && <div className="aclViewerError">{error}</div>}
+
+        {result && (
+          <>
+            <div className="aclViewerMeta">
+              Получено объектов: <b>{result.entries_count}</b>
+              {result.truncated && (
+                <span>Показаны первые 200 объектов. Содержимое сокращено.</span>
+              )}
+            </div>
+            <pre className="aclOutput">{result.acl || 'ACL не найдены.'}</pre>
+          </>
+        )}
+
+        <div className="path aclViewerHelp">
+          Это фактические POSIX ACL файловой системы, прочитанные командой getfacl.
+          Просмотр не изменяет права. Имена пользователей и групп могут отображаться
+          числовыми идентификаторами, если они не известны системе.
+        </div>
+
+        <div className="actions">
+          <button type="button" className="ghost" onClick={close}>Закрыть</button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
