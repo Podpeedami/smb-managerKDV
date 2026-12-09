@@ -123,3 +123,22 @@
       padding: 28px 22px;
     }
   }
+
+/* Share settings controls */
+.modal label.checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  line-height: 1.45;
+}
+.modal label.checkbox input {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  margin: 1px 0 0;
+  accent-color: #315be7;
+}
+.modal button:disabled {
+  opacity: .6;
+  cursor: wait;
+}
