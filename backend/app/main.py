@@ -579,7 +579,7 @@ def file_storage_root(storage_id: str) -> Path:
 def safe_file_path(storage_id: str, relative_path: str = "") -> Path:
     root = file_storage_root(storage_id)
     raw = relative_path or ""
-    if "\\x00" in raw or "\\\\" in raw:
+    if "\x00" in raw or "\\" in raw:
         raise HTTPException(400, "Invalid path")
     relative = Path(raw)
     if relative.is_absolute() or any(part == ".." for part in relative.parts):
@@ -598,8 +598,10 @@ def safe_file_path(storage_id: str, relative_path: str = "") -> Path:
 
 
 def validate_file_name(name: str) -> str:
-    if not name or name in (".", "..") or "/" in name or "\\\\" in name or "\\x00" in name:
+    if not name or name in (".", "..") or "/" in name or "\\" in name or "\x00" in name:
         raise HTTPException(400, "Invalid file name")
+    if any(ord(char) < 32 for char in name):
+        raise HTTPException(400, "File name contains control characters")
     if len(name) > 255:
         raise HTTPException(400, "File name is too long")
     return name
@@ -622,6 +624,8 @@ def list_files(storage_id: str, path: str = "", _: None = Depends(auth)):
                 except OSError:
                     continue
                 is_dir = entry.is_dir(follow_symlinks=False)
+                if not is_dir and not entry.is_file(follow_symlinks=False):
+                    continue
                 items.append({
                     "name": entry.name,
                     "type": "directory" if is_dir else "file",
