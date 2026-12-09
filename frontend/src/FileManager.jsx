@@ -199,6 +199,7 @@ export default function FileManager({ storages }) {
 
   async function transfer() {
     if (!transferItem || !transferStorageId) return;
+    if (transferOperation === 'move' && !window.confirm('Переместить «' + transferItem.name + '»? Исходный объект будет удалён из прежнего расположения.')) return;
     setBusy(true);
     setError('');
     try {
