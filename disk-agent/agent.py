@@ -17,9 +17,10 @@ BLKID = "/usr/sbin/blkid"
 SGDISK = "/usr/sbin/sgdisk"
 MKFS_EXT4 = "/usr/sbin/mkfs.ext4"
 PARTPROBE = "/usr/sbin/partprobe"
+SYSTEMD_ESCAPE = "/usr/bin/systemd-escape"
+SYSTEMCTL = "/usr/bin/systemctl"
 UDEVADM = "/usr/bin/udevadm"
 FINDMNT = "/usr/bin/findmnt"
-MOUNT = "/usr/bin/mount"
 COLUMNS = "NAME,KNAME,PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL,FSTYPE,FSVER,LABEL,UUID,MOUNTPOINTS,PKNAME"
 MOUNT_ROOT = Path("/mnt/smb-manager")
 OPERATION_LOCK = Path("/run/smb-disk-agent/operation.lock")
@@ -149,6 +150,9 @@ def prepare_disk(data):
         raise AgentError(503, "Dedicated mount root is not writable")
     if not FSTAB.is_file() or not os.access(FSTAB, os.W_OK):
         raise AgentError(503, "System fstab is not writable")
+    required_tools = (SGDISK, MKFS_EXT4, PARTPROBE, UDEVADM, BLKID, SYSTEMD_ESCAPE, SYSTEMCTL)
+    if any(not os.path.isfile(tool) or not os.access(tool, os.X_OK) for tool in required_tools):
+        raise AgentError(503, "Required disk-management tools are missing; install gdisk, parted, e2fsprogs and util-linux")
     if data.get("confirm") != f"FORMAT {path}":
         raise AgentError(400, f"Confirmation must exactly match: FORMAT {path}")
 
@@ -191,7 +195,9 @@ def prepare_disk(data):
             fstab.write(entry + "\n")
             fstab.flush()
             os.fsync(fstab.fileno())
-        command([MOUNT, "-t", "ext4", "-o", "defaults", f"UUID={uuid}", str(target)], timeout=30)
+        unit_name = command([SYSTEMD_ESCAPE, "--path", "--suffix=mount", str(target)], timeout=10)
+        command([SYSTEMCTL, "daemon-reload"], timeout=30)
+        command([SYSTEMCTL, "start", unit_name], timeout=60)
     except Exception:
         # Keep the filesystem intact, but do not leave a stale fstab entry on a failed mount.
         try:
@@ -274,10 +280,6 @@ class ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamSe
 
 def main():
     os.makedirs(SOCKET_DIR, mode=0o750, exist_ok=True)
-    MOUNT_ROOT.mkdir(parents=True, exist_ok=True)
-    if not os.path.ismount(MOUNT_ROOT):
-        command([MOUNT, "--bind", str(MOUNT_ROOT), str(MOUNT_ROOT)], timeout=10)
-    command([MOUNT, "--make-rshared", str(MOUNT_ROOT)], timeout=10)
     try:
         if not stat.S_ISSOCK(os.stat(SOCKET_PATH).st_mode):
             raise RuntimeError(f"Refusing to replace non-socket: {SOCKET_PATH}")
