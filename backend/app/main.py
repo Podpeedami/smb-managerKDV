@@ -457,6 +457,61 @@ def remove_access(name: str, username: str, _: None = Depends(auth)):
     return share
 
 
+@app.get("/api/shares/{name}/acl")
+def inspect_share_acl(
+    name: str,
+    recursive: bool = False,
+    _: None = Depends(auth),
+):
+    """Read actual filesystem ACLs without changing permissions."""
+    validate_share(name)
+    state = load_state()
+    share = state["shares"].get(name)
+    if not share:
+        raise HTTPException(404, "Share not found")
+
+    root = safe_path(share["path"], name)
+    if not root.is_dir():
+        raise HTTPException(400, "Share path is not a directory")
+
+    targets = [root]
+    truncated = False
+    if recursive:
+        limit = 200
+        for current, dirs, files in os.walk(root, followlinks=False):
+            current_path = Path(current)
+            dirs[:] = [
+                entry for entry in dirs
+                if not (current_path / entry).is_symlink()
+            ]
+            for entry in dirs + files:
+                item = current_path / entry
+                if item.is_symlink() or not (item.is_dir() or item.is_file()):
+                    continue
+                targets.append(item)
+                if len(targets) >= limit:
+                    truncated = True
+                    break
+            if truncated:
+                break
+
+    result = subprocess.run(
+        ["getfacl", "-p", "--", *[str(item) for item in targets]],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise HTTPException(500, result.stderr.strip() or "getfacl failed")
+
+    return {
+        "path": str(root),
+        "recursive": recursive,
+        "entries_count": len(targets),
+        "truncated": truncated,
+        "acl": result.stdout,
+    }
+
+
 @app.post("/api/reload")
 def reload_config(_: None = Depends(auth)):
     render_shares(load_state())
