@@ -487,3 +487,74 @@ body.dark .fileParentRow{background:#1b2332}
 body.dark .fileError{background:#3a2228;color:#ff9a9a}
 body.dark .fileNotice{background:#193326;color:#8bd5a5}
 @media(max-width:720px){.fileManagerTop{align-items:stretch;flex-direction:column}.fileSearch{max-width:none}.fileToolbar{width:100%}.fileToolbar button{flex:1;justify-content:center}.fileInlineForm{flex-wrap:wrap}.fileInlineForm input{flex-basis:100%}.filePanel{padding:12px}}
+
+
+/* Groups page */
+.groupsPage{display:grid;gap:18px}
+.groupsPageHead{margin-bottom:0}
+.groupsCount{display:inline-flex;align-items:center;gap:8px;padding:9px 13px;border:1px solid #e5eaf2;border-radius:10px;background:#fff;color:#657188;font-size:12px;font-weight:700}
+.groupsCount svg{width:17px;color:#315be7}
+.groupsForms{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.groupFormCard{padding:22px;min-width:0}
+.groupFormHeading{display:flex;align-items:center;gap:12px;margin-bottom:20px}
+.groupFormIcon{width:42px;height:42px;display:grid;place-items:center;flex:none;border-radius:11px;background:#eef3ff;color:#315be7}
+.groupFormIcon.members{background:#eaf8ef;color:#27834b}
+.groupFormIcon svg{width:20px}
+.groupFormHeading h2,.groupsListHead h2{margin:0 0 4px;font-size:16px}
+.groupFormHeading p,.groupsListHead p{margin:0;color:#8992a4;font-size:12px;line-height:1.45}
+.groupForm{display:grid;gap:15px}
+.groupForm label{display:grid;gap:7px;color:#59657a;font-size:12px;font-weight:700}
+.groupForm input,.groupForm select{width:100%;min-width:0;height:43px;padding:0 12px;border:1px solid #dfe3ea;border-radius:9px;background:#fff;color:#172033;outline:none}
+.groupForm input:focus,.groupForm select:focus{border-color:#315be7;box-shadow:0 0 0 3px #315be71a}
+.groupForm label small{color:#8992a4;font-size:11px;font-weight:400;line-height:1.45}
+.groupForm .primary{justify-self:start;min-height:40px}
+.groupForm .primary:disabled{opacity:.55;cursor:not-allowed}
+.groupsListPanel{padding:0;overflow:hidden}
+.groupsListHead{display:flex;align-items:center;justify-content:space-between;padding:20px 22px;border-bottom:1px solid #edf0f4}
+.groupsListCount{min-width:30px;height:30px;padding:0 8px;display:grid;place-items:center;border-radius:9px;background:#eef3ff;color:#315be7;font-size:12px;font-weight:800}
+.groupsTableWrap{width:100%;overflow-x:auto}
+.groupsTable{min-width:720px}
+.groupsTable th{padding:13px 16px;background:#fafbfc;white-space:nowrap}
+.groupsTable td{padding:14px 16px;vertical-align:middle}
+.groupNameCell{display:flex;align-items:center;gap:10px;min-width:140px;color:#293449}
+.groupAvatar{width:34px;height:34px;display:grid;place-items:center;border-radius:9px;background:#eef3ff;color:#315be7}
+.groupAvatar svg{width:17px}
+.groupGid{padding:4px 7px;border-radius:6px;background:#f3f5f8;color:#657188;font-size:12px}
+.groupMembers{display:flex;flex-wrap:wrap;gap:6px;max-width:390px}
+.groupMemberTag{display:inline-flex;align-items:center;gap:6px;padding:4px 5px 4px 9px;border:1px solid #e4e9f1;border-radius:7px;background:#f8faff;color:#53617a;font-size:11px;white-space:nowrap}
+.groupMemberTag button{width:18px;height:18px;padding:0;border-radius:5px;background:#e9edf5;color:#68758a;font-size:15px;line-height:16px}
+.groupMemberTag button:hover{background:#ffe9e9;color:#c43d3d}
+.groupMemberTag button:disabled{opacity:.5;cursor:wait}
+.groupNoMembers{color:#9aa3b2;font-size:12px}
+.groupStatus{display:inline-flex;align-items:center;gap:7px;padding:6px 9px;border-radius:20px;font-size:11px;font-weight:700;white-space:nowrap}
+.groupStatus i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.groupStatus.active{background:#eaf8ef;color:#27834b}
+.groupStatus.unavailable{background:#fff0f0;color:#bd4141}
+.groupActionsCell{text-align:right;white-space:nowrap}
+.groupDelete{width:34px;height:34px;display:inline-grid;place-items:center;border:1px solid #f0dede;border-radius:8px;color:#bd5555}
+.groupDelete:disabled{opacity:.3;cursor:not-allowed}
+.groupsEmpty{display:grid;justify-items:center;gap:7px;padding:42px 20px;color:#8992a4;text-align:center}
+.groupsEmpty>div{width:46px;height:46px;display:grid;place-items:center;border-radius:13px;background:#eef3ff;color:#315be7;margin-bottom:4px}
+.groupsEmpty svg{width:22px}
+.groupsEmpty b{color:#4b5568;font-size:14px}
+.groupsEmpty span{font-size:12px}
+.groupsNotice{display:flex;align-items:flex-start;gap:12px;padding:14px 16px;border:1px solid #dfe8fb;border-radius:11px;background:#f5f8ff;color:#315be7}
+.groupsNotice>svg{width:19px;flex:none;margin-top:1px}
+.groupsNotice p{display:grid;gap:4px;margin:0}
+.groupsNotice b{font-size:12px}
+.groupsNotice span{color:#687895;font-size:11px;line-height:1.55}
+body.dark .groupsCount,body.dark .groupFormCard{background:#171d2b;border-color:#273043}
+body.dark .groupFormHeading p,body.dark .groupsListHead p{color:#8f9aaf}
+body.dark .groupForm label{color:#b5bfd0}
+body.dark .groupForm input,body.dark .groupForm select{background:#101621;color:#e7ebf4;border-color:#30394b}
+body.dark .groupsListHead{border-color:#2a3344}
+body.dark .groupsTable th{background:#1b2332;border-color:#2a3344}
+body.dark .groupsTable td{border-color:#2a3344;color:#aeb8ca}
+body.dark .groupNameCell{color:#dce3f0}
+body.dark .groupGid,body.dark .groupMemberTag{background:#222a3a;border-color:#30394b;color:#c1cada}
+body.dark .groupMemberTag button{background:#30394b;color:#c1cada}
+body.dark .groupsEmpty b{color:#dce3f0}
+body.dark .groupsNotice{background:#1b2740;border-color:#2b3c61;color:#91aaff}
+body.dark .groupsNotice span{color:#aab8d5}
+@media(max-width:900px){.groupsForms{grid-template-columns:1fr}}
+@media(max-width:720px){.groupsPageHead{align-items:flex-start;gap:12px}.groupsCount{padding:7px 9px}.groupFormCard{padding:17px}.groupsListHead{padding:17px}.groupsNotice{padding:12px}}
