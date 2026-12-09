@@ -42,7 +42,8 @@ class UserCreate(BaseModel):
 
 class DiskPrepare(BaseModel):
     device: str
-    expected_serial: str | None = None
+    expected_serial: str = Field(min_length=1, max_length=256)
+    expected_maj_min: str = Field(min_length=3, max_length=32)
     expected_size: int = Field(gt=0)
     confirm: str
 
