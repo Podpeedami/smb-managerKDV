@@ -74,7 +74,7 @@ function DiskCard({ device, onPrepare, preparing }) {
   const uninitialized = !device.fstype && partitions.length === 0;
   const allNodes = [device, ...partitions];
   const hasMounts = allNodes.some((item) => (item.mountpoints || []).some(Boolean));
-  const canPrepare = device.type === "disk" && !device.ro && !device.rm && !hasMounts;
+  const canPrepare = device.type === "disk" && !device.ro && !device.rm && !hasMounts && Boolean(device.serial) && Boolean(device["maj:min"]);
   return (
     <article className="diskCard">
       <div className="diskCardHead">
@@ -102,7 +102,7 @@ function DiskCard({ device, onPrepare, preparing }) {
             className="danger"
             onClick={() => onPrepare(device)}
             disabled={!canPrepare || preparing}
-            title={!canPrepare ? "Диск смонтирован, доступен только для чтения или является съёмным" : "Создать GPT, ext4 и смонтировать диск"}
+            title={!canPrepare ? "Нужен несмонтированный диск с серийным номером и идентификатором устройства" : "Создать GPT, ext4 и смонтировать диск"}
           >
             {preparing ? "Подготовка диска..." : "Подготовить диск"}
           </button>
@@ -174,7 +174,8 @@ export default function DiskPage() {
         },
         body: JSON.stringify({
           device: path,
-          expected_serial: device.serial ?? null,
+          expected_serial: device.serial,
+          expected_maj_min: device["maj:min"],
           expected_size: device.size,
           confirm: phrase
         })
