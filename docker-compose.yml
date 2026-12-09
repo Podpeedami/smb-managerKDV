@@ -10,11 +10,11 @@ services:
 
     volumes:
       - /mnt/samba:/srv/samba
+      - /mnt/smb-manager:/mnt/smb-manager:rshared
       - ./samba:/etc/samba
       - ./samba-lib:/var/lib/samba
       - ./state:/state
-      # Enable after installing the host-side read-only disk agent:
-      # - /run/smb-disk-agent:/run/smb-disk-agent:ro
+      - /run/smb-disk-agent:/run/smb-disk-agent:ro
 
     ports:
       - "${WEB_PORT:-8080}:8000"

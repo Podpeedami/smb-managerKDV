@@ -1,51 +1,53 @@
-# SMB Manager disk inventory agent (read-only)
+# SMB Manager host disk agent
 
-This host-side agent is the first stage of disk management for a Debian VM.
-It runs outside Docker and exposes block-device inventory through a Unix
-domain socket. It does **not** partition, format, mount, or unmount disks.
+The host-side agent runs outside Docker and exposes a narrow API over a root-owned Unix domain socket. The SMB Manager container receives only this socket and a dedicated shared mount root; it never receives `/dev`, host root, or privileged mode.
+
+## Operations
+
+- `GET /v1/disks`: fixed, read-only `lsblk` inventory.
+- `POST /v1/disks/prepare`: explicitly confirmed preparation of one whole disk as GPT + one ext4 partition, followed by UUID-based mounting and an `/etc/fstab` entry.
+- Other methods and paths are rejected.
+
+The prepare request must include the exact device path, the current serial, major:minor device number, and byte size from inventory, and `confirm: "FORMAT /dev/DEVICE"`. The agent re-reads inventory immediately before acting and refuses system disks, mounted disks/partitions, read-only or removable disks, devices with holders, changed device identities or missing serial numbers, and non-whole-disk targets. Formatting is destructive.
+
+Commands are fixed absolute executable paths with fixed arguments. No shell is used and no arbitrary command, filesystem type, mountpoint, or fstab option is accepted from the client. Mountpoints are created only below `/mnt/smb-manager/<filesystem-uuid>`.
 
 ## Security model
 
-- The agent listens only on /run/smb-disk-agent/agent.sock (Unix socket).
-- It accepts only GET /v1/disks.
-- It executes one fixed, read-only lsblk command.
-- POST, PUT, and DELETE requests are rejected.
-- The systemd unit enables filesystem and kernel hardening and exposes /dev
-  and /sys read-only to the service.
-- Do not add privileged, CAP_SYS_ADMIN, or host block devices to the
-  SMB Manager container.
+- Unix socket only: `/run/smb-disk-agent/agent.sock`.
+- Socket directory is root-owned `0750`; socket is root-owned `0660`.
+- Agent runs as root and has a bounded CAP_SYS_ADMIN capability for partition-table ioctls. Direct mount syscalls are denied with SystemCallFilter; filesystems are mounted by a generated systemd mount unit in the host namespace. Filesystem, kernel, namespace, and capability restrictions remain enabled.
+- The service receives write access only to `/dev`, `/etc/fstab`, and `/mnt/smb-manager`; it does not expose a general shell.
+- A separate, fixed-purpose `smb-disk-mount-root.service` creates the shared mount root in the host namespace. The agent asks PID 1 to start the UUID-based mount unit generated from fstab; this avoids mount-namespace propagation problems. Managed entries use `noauto` so they cannot race the shared mount-root setup during early boot. Once the root is ready, the agent restores those UUID mounts before Docker starts.
+- Do not add privileged mode, host devices, or `/dev` mounts to the SMB Manager container. The disk agent is not given mount syscalls or host mount-namespace access. The SMB Manager container receives no capabilities.
 
 ## Install on Debian 13
 
-Copy this directory to the VM, then run:
+Install the required host tools:
 
-\`\`\`bash
+```bash
+apt-get update
+apt-get install -y util-linux gdisk parted e2fsprogs
+```
+
+Copy this directory to the VM, then install:
+
+```bash
 install -d -m 0755 /opt/smb-disk-agent
 install -m 0755 agent.py /opt/smb-disk-agent/agent.py
 install -m 0644 smb-disk-agent.service /etc/systemd/system/smb-disk-agent.service
+install -m 0644 smb-disk-mount-root.service /etc/systemd/system/smb-disk-mount-root.service
 systemctl daemon-reload
-systemctl enable --now smb-disk-agent
+systemctl enable --now smb-disk-mount-root.service smb-disk-agent.service
 systemctl status --no-pager smb-disk-agent
-\`\`\`
+```
 
-The host must have lsblk installed (apt install util-linux if absent).
+## Verify inventory
 
-## Verify
-
-\`\`\`bash
-curl --fail --silent --show-error \\
-  --unix-socket /run/smb-disk-agent/agent.sock \\
+```bash
+curl --fail --silent --show-error \
+  --unix-socket /run/smb-disk-agent/agent.sock \
   http://localhost/v1/disks | python3 -m json.tool
-\`\`\`
+```
 
-The response includes disks and child partitions, byte sizes, read-only and
-removable flags, transport, model, serial, filesystem, label, UUID,
-mountpoints, and parent device name. Virtual loop, RAM, and optical devices
-are omitted.
-
-## Next integration step
-
-The SMB Manager API will consume this socket in a separate change. At that
-point Compose will receive only a read-only bind mount of /run/smb-disk-agent,
-not /dev, and the UI will show the returned inventory. Do not add a socket
-mount to Compose until that integration is deployed.
+Never send a prepare request until the UI has displayed the exact disk identity and the operator has explicitly confirmed data destruction.
