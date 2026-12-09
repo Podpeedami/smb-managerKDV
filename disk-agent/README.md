@@ -8,7 +8,7 @@ The host-side agent runs outside Docker and exposes a narrow API over a root-own
 - `POST /v1/disks/prepare`: explicitly confirmed preparation of one whole disk as GPT + one ext4 partition, followed by UUID-based mounting and an `/etc/fstab` entry.
 - Other methods and paths are rejected.
 
-The prepare request must include the exact device path, the current serial and byte size from inventory, and `confirm: "FORMAT /dev/DEVICE"`. The agent re-reads inventory immediately before acting and refuses system disks, mounted disks/partitions, read-only or removable disks, devices with holders, changed device identities, and non-whole-disk targets. Formatting is destructive.
+The prepare request must include the exact device path, the current serial, major:minor device number, and byte size from inventory, and `confirm: "FORMAT /dev/DEVICE"`. The agent re-reads inventory immediately before acting and refuses system disks, mounted disks/partitions, read-only or removable disks, devices with holders, changed device identities or missing serial numbers, and non-whole-disk targets. Formatting is destructive.
 
 Commands are fixed absolute executable paths with fixed arguments. No shell is used and no arbitrary command, filesystem type, mountpoint, or fstab option is accepted from the client. Mountpoints are created only below `/mnt/smb-manager/<filesystem-uuid>`.
 
