@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Literal
@@ -43,6 +42,16 @@ class ShareCreate(BaseModel):
 class AccessChange(BaseModel):
     username: str
     access: Literal["RO", "RW"]
+
+
+class ShareSettings(BaseModel):
+    browseable: bool = True
+    oplocks: bool = True
+    level2_oplocks: bool = True
+    strict_locking: bool = False
+    create_mask: str = Field(default="0660", pattern=r"^0?[0-7]{3}$")
+    directory_mask: str = Field(default="0770", pattern=r"^0?[0-7]{3}$")
+    smb_encrypt: Literal["off", "desired", "required"] = "off"
 
 
 app = FastAPI(title="SMB Manager", version="0.1.0")
@@ -149,84 +158,86 @@ def remove_acl(path: Path, username: str):
 def render_shares(state):
     lines = []
 
-    for name, share in state["shares"].items():
+    for name, share in state.get("shares", {}).items():
         path = share["path"]
         comment = share.get("comment", "")
-
-        # Гостевая папка без логина и пароля
-        if share.get("guest", False):
-            guest_access = share.get("guest_access", "RO")
-
-            lines += [
-                f"[{name}]",
-                f"    path = {path}",
-                f"    comment = {comment}",
-                "    browseable = yes",
-                "    guest ok = yes",
-                "    guest only = yes",
-                "    inherit acls = yes",
-                "    nt acl support = yes",
-            ]
-
-            if guest_access == "RW":
-                lines += [
-                    "    read only = no",
-                    "    force user = nobody",
-                    "    force group = nogroup",
-                    "    create mask = 0666",
-                    "    force create mode = 0660",
-                    "    directory mask = 0777",
-                    "    force directory mode = 0770",
-                ]
-            else:
-                lines += [
-                    "    read only = yes",
-                ]
-
-            lines.append("")
-            continue
-
-        # Обычная папка с авторизацией пользователей
-        access = share.get("access", {})
-        rw = [u for u, a in access.items() if a == "RW"]
-        ro = [u for u, a in access.items() if a == "RO"]
-        valid = rw + ro
+        settings = share.get("settings", {})
+        browseable = "yes" if settings.get("browseable", True) else "no"
+        oplocks = "yes" if settings.get("oplocks", True) else "no"
+        level2_oplocks = "yes" if settings.get("level2_oplocks", True) else "no"
+        strict_locking = "yes" if settings.get("strict_locking", False) else "no"
+        create_mask = settings.get("create_mask", "0660")
+        directory_mask = settings.get("directory_mask", "0770")
+        smb_encrypt = settings.get("smb_encrypt", "off")
 
         lines += [
             f"[{name}]",
             f"    path = {path}",
             f"    comment = {comment}",
-            "    browseable = yes",
-            "    read only = yes",
+            f"    browseable = {browseable}",
             "    inherit acls = yes",
             "    nt acl support = yes",
-            "    create mask = 0660",
-            "    directory mask = 0770",
-            f"    valid users = {' '.join(valid)}"
-            if valid
-            else "    valid users = nobody",
-            f"    write list = {' '.join(rw)}" if rw else "    write list =",
-            "",
+            f"    oplocks = {oplocks}",
+            f"    level2 oplocks = {level2_oplocks}",
+            f"    strict locking = {strict_locking}",
+            f"    create mask = {create_mask}",
+            f"    directory mask = {directory_mask}",
+            f"    smb encrypt = {smb_encrypt}",
         ]
 
-    SHARES_CONF.write_text("\n".join(lines))
+        if share.get("guest", False):
+            guest_access = share.get("guest_access", "RO")
+            lines += ["    guest ok = yes", "    guest only = yes"]
+            if guest_access == "RW":
+                lines += [
+                    "    read only = no",
+                    "    force user = nobody",
+                    "    force group = nogroup",
+                    f"    create mask = {create_mask}",
+                    "    force create mode = 0000",
+                    f"    directory mask = {directory_mask}",
+                    "    force directory mode = 0000",
+                ]
+            else:
+                lines.append("    read only = yes")
+        else:
+            access = share.get("access", {})
+            rw = [u for u, a in access.items() if a == "RW"]
+            ro = [u for u, a in access.items() if a == "RO"]
+            valid = rw + ro
+            lines += [
+                "    read only = yes",
+                f"    valid users = {' '.join(valid)}" if valid else "    valid users = nobody",
+                f"    write list = {' '.join(rw)}" if rw else "    write list =",
+            ]
+        lines.append("")
 
-    test = subprocess.run(
-        ["testparm", "-s"],
-        capture_output=True,
-        text=True,
-    )
-
-    if test.returncode != 0:
-        raise HTTPException(
-            500,
-            test.stderr[-2000:] or "Invalid Samba configuration",
+    content = "\n".join(lines)
+    SHARES_CONF.parent.mkdir(parents=True, exist_ok=True)
+    temp_shares = SHARES_CONF.with_name(SHARES_CONF.name + ".tmp")
+    temp_main = SMB_CONF.with_name(SMB_CONF.name + ".validate")
+    try:
+        temp_shares.write_text(content)
+        main_content = SMB_CONF.read_text()
+        include_line = f"include = {SHARES_CONF}"
+        if include_line not in main_content:
+            raise HTTPException(500, "SMB configuration does not include shares.conf")
+        temp_main.write_text(main_content.replace(include_line, f"include = {temp_shares}"))
+        test = subprocess.run(
+            ["testparm", "-s", str(temp_main)],
+            capture_output=True,
+            text=True,
         )
+        if test.returncode != 0:
+            raise HTTPException(500, test.stderr[-2000:] or "Invalid Samba configuration")
+        os.replace(temp_shares, SHARES_CONF)
+    finally:
+        temp_shares.unlink(missing_ok=True)
+        temp_main.unlink(missing_ok=True)
 
-    subprocess.run(
-        ["pkill", "-HUP", "smbd"],
-        capture_output=True,
-    )
+    reload_result = subprocess.run(["pkill", "-HUP", "smbd"], capture_output=True, text=True)
+    if reload_result.returncode not in (0, 1):
+        raise HTTPException(500, "Samba configuration validated but smbd reload failed")
 
 @app.get("/health")
 def health():
@@ -325,6 +336,7 @@ def create_share(data: ShareCreate, _: None = Depends(auth)):
         "guest": data.guest,
         "guest_access": data.guest_access if data.guest else "RO",
         "access": {},
+        "settings": ShareSettings().model_dump(),
     }
     save_state(state)
     render_shares(state)
@@ -338,13 +350,33 @@ def delete_share(name: str, _: None = Depends(auth)):
     share = state["shares"].get(name)
     if not share:
         raise HTTPException(404, "Share not found")
-    path = Path(share["path"])
-    if path.exists():
-        shutil.rmtree(path)
+    # Removing a share must never delete user data from disk.
     del state["shares"][name]
     save_state(state)
     render_shares(state)
     return {"ok": True}
+
+
+@app.put("/api/shares/{name}/settings")
+def update_share_settings(name: str, data: ShareSettings, _: None = Depends(auth)):
+    validate_share(name)
+    state = load_state()
+    share = state["shares"].get(name)
+    if not share:
+        raise HTTPException(404, "Share not found")
+    previous_settings = share.get("settings")
+    share["settings"] = data.model_dump()
+    try:
+        save_state(state)
+        render_shares(state)
+    except Exception:
+        if previous_settings is None:
+            share.pop("settings", None)
+        else:
+            share["settings"] = previous_settings
+        save_state(state)
+        raise
+    return share["settings"]
 
 
 @app.put("/api/shares/{name}/access")
