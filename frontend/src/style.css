@@ -142,3 +142,24 @@
   opacity: .6;
   cursor: wait;
 }
+
+
+/* Spacing between share actions */
+.shareCard .manage {
+  min-height: 42px;
+  margin-top: 10px;
+  gap: 8px;
+}
+.shareCard .manage svg:last-child {
+  margin-left: auto;
+}
+.shareCard .manage svg:first-child {
+  flex: 0 0 15px;
+}
+.maskHelp {
+  line-height: 1.55;
+}
+body.dark .maskHelp {
+  background: #222a3a;
+  color: #b5bfd0;
+}
