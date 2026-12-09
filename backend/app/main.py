@@ -829,6 +829,8 @@ def set_group_access(name: str, data: GroupAccessChange, _: None = Depends(auth)
     share = state["shares"].get(name)
     if not share:
         raise HTTPException(404, "Share not found")
+    if share.get("guest", False):
+        raise HTTPException(409, "Group permissions are not supported for guest shares")
     managed = any(
         (item.get("name") if isinstance(item, dict) else item) == data.group
         for item in state.get("groups", [])
@@ -860,7 +862,10 @@ def remove_group_access(name: str, group: str, _: None = Depends(auth)):
     share = state["shares"].get(name)
     if not share:
         raise HTTPException(404, "Share not found")
-    share.setdefault("group_access", {}).pop(group, None)
+    group_access = share.setdefault("group_access", {})
+    if group not in group_access:
+        raise HTTPException(404, "Group access is not assigned to this share")
+    group_access.pop(group)
     path = safe_path(share["path"], name, share.get("storage", "primary"))
     remove_group_acl(path, group)
     save_state(state)
