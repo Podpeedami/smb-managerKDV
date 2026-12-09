@@ -143,9 +143,9 @@ def safe_path(relative_or_empty: str, fallback_name: str, storage_id: str = "pri
         raise HTTPException(409, "Selected storage is not mounted")
     raw = relative_or_empty.strip() or fallback_name
     relative = Path(raw)
-    if relative.is_absolute() or ".." in relative.parts:
-        raise HTTPException(400, "Path must be relative to selected storage")
-    target = (root / relative).resolve()
+    if not relative.is_absolute() and ".." in relative.parts:
+        raise HTTPException(400, "Path must not contain parent traversal")
+    target = relative.resolve() if relative.is_absolute() else (root / relative).resolve()
     if target != root and root not in target.parents:
         raise HTTPException(400, "Path must be inside selected storage")
     return target
@@ -363,7 +363,7 @@ def delete_user(username: str, _: None = Depends(auth)):
         raise HTTPException(404, "User not found")
     for share in state["shares"].values():
         share.get("access", {}).pop(username, None)
-        path = safe_path(share["path"], "share")
+        path = safe_path(share["path"], "share", share.get("storage", "primary"))
         remove_acl(path, username)
     remove_samba_user(username)
     state["users"].remove(username)
@@ -471,7 +471,7 @@ def set_access(name: str, data: AccessChange, _: None = Depends(auth)):
     if data.username not in state["users"]:
         raise HTTPException(404, "User not found")
     share.setdefault("access", {})[data.username] = data.access
-    path = safe_path(share["path"], name)
+    path = safe_path(share["path"], name, share.get("storage", "primary"))
     apply_acl(
         path,
         data.username,
