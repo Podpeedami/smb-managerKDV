@@ -1012,6 +1012,9 @@ function AccessModal({
 
   const [username, setUsername] = useState('');
   const [mode, setMode] = useState('RW');
+  const [recursive, setRecursive] = useState(false);
+  const [inherit, setInherit] = useState(true);
+  const [saving, setSaving] = useState(false);
 
   return (
     <Modal
@@ -1082,6 +1085,20 @@ function AccessModal({
         onSubmit={async (event) => {
           event.preventDefault();
 
+          if (
+            recursive &&
+            !confirm(
+              'Рекурсивно применить права пользователя ' +
+                username +
+                ' ко всем существующим файлам и подпапкам ресурса «' +
+                name +
+                '»? Операция может занять время.'
+            )
+          ) {
+            return;
+          }
+
+          setSaving(true);
           try {
             await api(
               '/shares/' +
@@ -1091,18 +1108,46 @@ function AccessModal({
                 method: 'PUT',
                 body: JSON.stringify({
                   username,
-                  access: mode
+                  access: mode,
+                  recursive,
+                  inherit
                 })
               }
             );
 
-            reload();
+            await reload();
             close();
           } catch (error) {
             alert(error.message);
+          } finally {
+            setSaving(false);
           }
         }}
       >
+        <div className="aclOptions">
+          <div className="path">
+            Можно выбрать нового или уже добавленного пользователя: для существующего пользователя это обновит RO/RW и повторно применит ACL.
+          </div>
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={recursive}
+              onChange={(event) => setRecursive(event.target.checked)}
+            />
+            Применить права ко всем существующим файлам и подпапкам (рекурсивно)
+          </label>
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={inherit}
+              onChange={(event) => setInherit(event.target.checked)}
+            />
+            Наследовать права для новых файлов и папок
+          </label>
+          <div className="path">
+            Без рекурсивного применения права изменятся только у корневой папки. Наследование настраивает ACL по умолчанию для новых объектов; маски Samba могут дополнительно ограничивать итоговые права.
+          </div>
+        </div>
         <div className="accessForm">
           <select
             value={username}
@@ -1116,12 +1161,6 @@ function AccessModal({
             </option>
 
             {users
-              .filter(
-                (user) =>
-                  !(shareData.access || {})[
-                    user
-                  ]
-              )
               .map((user) => (
                 <option
                   key={user}
@@ -1147,9 +1186,9 @@ function AccessModal({
             </option>
           </select>
 
-          <button className="primary">
+          <button className="primary" disabled={saving}>
             <Plus />
-            Добавить
+            {saving ? 'Применение...' : 'Добавить / применить'}
           </button>
         </div>
       </form>
