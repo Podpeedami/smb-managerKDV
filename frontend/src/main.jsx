@@ -1125,6 +1125,9 @@ function AccessModal({
         }}
       >
         <div className="aclOptions">
+          <div className="path">
+            Можно выбрать нового или уже добавленного пользователя: для существующего пользователя это обновит RO/RW и повторно применит ACL.
+          </div>
           <label className="checkbox">
             <input
               type="checkbox"
@@ -1158,12 +1161,6 @@ function AccessModal({
             </option>
 
             {users
-              .filter(
-                (user) =>
-                  !(shareData.access || {})[
-                    user
-                  ]
-              )
               .map((user) => (
                 <option
                   key={user}
@@ -1191,7 +1188,7 @@ function AccessModal({
 
           <button className="primary" disabled={saving}>
             <Plus />
-            {saving ? 'Применение...' : 'Добавить'}
+            {saving ? 'Применение...' : 'Добавить / применить'}
           </button>
         </div>
       </form>
