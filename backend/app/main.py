@@ -42,6 +42,8 @@ class ShareCreate(BaseModel):
 class AccessChange(BaseModel):
     username: str
     access: Literal["RO", "RW"]
+    recursive: bool = False
+    inherit: bool = True
 
 
 class ShareSettings(BaseModel):
@@ -143,16 +145,51 @@ def remove_samba_user(username):
     subprocess.run(["userdel", username], capture_output=True, text=True)
 
 
-def apply_acl(path: Path, username: str, access: str):
-    mode = "rwx" if access == "RW" else "r-x"
-    run(["setfacl", "-m", f"u:{username}:{mode}", str(path)])
-    # New files/directories inherit the selected access.
-    run(["setfacl", "-d", "-m", f"u:{username}:{mode}", str(path)], check=False)
+def apply_acl(
+    path: Path,
+    username: str,
+    access: str,
+    recursive: bool = False,
+    inherit: bool = True,
+):
+    if not path.is_dir():
+        raise HTTPException(400, "Share path is not a directory")
+
+    # Capital X grants execute only to directories and files that were
+    # already executable, avoiding accidental executable bits on documents.
+    mode = "rwX" if access == "RW" else "r-X"
+    command = ["setfacl"]
+    if recursive:
+        command.append("-R")
+    command += ["-m", f"u:{username}:{mode}", str(path)]
+    run(command)
+
+    # Default ACLs belong to directories only. Apply them to every existing
+    # directory when recursive mode is selected, so nested folders inherit too.
+    default_mode = "rwx" if access == "RW" else "r-x"
+    if recursive:
+        directory_command = [
+            "find", str(path), "-type", "d", "-exec", "setfacl"
+        ]
+        if inherit:
+            directory_command += ["-m", f"d:u:{username}:{default_mode}", "{}", "+"]
+        else:
+            directory_command += ["-x", f"d:u:{username}", "{}", "+"]
+        run(directory_command, check=inherit)
+    elif inherit:
+        run(["setfacl", "-m", f"d:u:{username}:{default_mode}", str(path)])
+    else:
+        run(["setfacl", "-x", f"d:u:{username}", str(path)], check=False)
 
 
 def remove_acl(path: Path, username: str):
-    run(["setfacl", "-x", f"u:{username}", str(path)], check=False)
-    run(["setfacl", "-d", "-x", f"u:{username}", str(path)], check=False)
+    # Removing a user from a share must also remove ACL entries previously
+    # applied recursively, including default entries on nested directories.
+    run(["setfacl", "-R", "-x", f"u:{username}", str(path)], check=False)
+    run([
+        "find", str(path), "-type", "d", "-exec", "setfacl",
+        "-x", f"d:u:{username}", "{}", "+"
+    ], check=False)
 
 
 def render_shares(state):
@@ -284,7 +321,8 @@ def delete_user(username: str, _: None = Depends(auth)):
         raise HTTPException(404, "User not found")
     for share in state["shares"].values():
         share.get("access", {}).pop(username, None)
-        remove_acl(Path(share["path"]), username)
+        path = safe_path(share["path"], "share")
+        remove_acl(path, username)
     remove_samba_user(username)
     state["users"].remove(username)
     save_state(state)
@@ -390,7 +428,14 @@ def set_access(name: str, data: AccessChange, _: None = Depends(auth)):
     if data.username not in state["users"]:
         raise HTTPException(404, "User not found")
     share.setdefault("access", {})[data.username] = data.access
-    apply_acl(Path(share["path"]), data.username, data.access)
+    path = safe_path(share["path"], name)
+    apply_acl(
+        path,
+        data.username,
+        data.access,
+        recursive=data.recursive,
+        inherit=data.inherit,
+    )
     save_state(state)
     render_shares(state)
     return share
@@ -405,7 +450,8 @@ def remove_access(name: str, username: str, _: None = Depends(auth)):
     if not share:
         raise HTTPException(404, "Share not found")
     share.setdefault("access", {}).pop(username, None)
-    remove_acl(Path(share["path"]), username)
+    path = safe_path(share["path"], name)
+    remove_acl(path, username)
     save_state(state)
     render_shares(state)
     return share
