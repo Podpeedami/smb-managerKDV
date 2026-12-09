@@ -182,6 +182,7 @@ function App({ onLogout }) {
   const [users, setUsers] = useState([]);
   const [shares, setShares] = useState({});
   const [info, setInfo] = useState({});
+  const [storages, setStorages] = useState([]);
   const [collapsed, setCollapsed] = useState(false);
 
   const [dark, setDark] = useState(
@@ -194,12 +195,14 @@ function App({ onLogout }) {
         await Promise.all([
           api('/users'),
           api('/shares'),
-          api('/info')
+          api('/info'),
+          api('/storages')
         ]);
 
       setUsers(usersData);
       setShares(sharesData);
       setInfo(infoData);
+      setStorages(storagesData);
     } catch (error) {
       if (
         error.message.includes('ADMIN_TOKEN') ||
@@ -314,6 +317,7 @@ function App({ onLogout }) {
             <SharesPage
               shares={shares}
               users={users}
+              storages={storages}
               reload={load}
             />
           )}
@@ -620,6 +624,7 @@ function UserModal({ close, reload }) {
 function SharesPage({
   shares,
   users,
+  storages,
   reload
 }) {
   const [modal, setModal] = useState(false);
@@ -752,6 +757,7 @@ function SharesPage({
 
       {modal && (
         <ShareModal
+          storages={storages}
           close={() => setModal(false)}
           reload={reload}
         />
@@ -967,8 +973,9 @@ function ShareSettingsModal({ share, close, reload }) {
   );
 }
 
-function ShareModal({ close, reload }) {
+function ShareModal({ close, reload, storages }) {
   const [name, setName] = useState('');
+  const [storage, setStorage] = useState('primary');
   const [path, setPath] = useState('');
   const [comment, setComment] = useState('');
   const [guest, setGuest] = useState(false);
@@ -988,6 +995,7 @@ function ShareModal({ close, reload }) {
               method: 'POST',
               body: JSON.stringify({
                 name,
+                storage,
                 path,
                 comment,
                 guest,
@@ -1016,7 +1024,23 @@ function ShareModal({ close, reload }) {
         </label>
 
         <label>
-          Путь внутри /srv/samba
+          Хранилище
+
+          <select
+            value={storage}
+            onChange={(event) => setStorage(event.target.value)}
+            required
+          >
+            {storages.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name} ({item.path})
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label>
+          Путь внутри выбранного хранилища
 
           <input
             value={path}
@@ -1075,7 +1099,7 @@ function ShareModal({ close, reload }) {
         <div className="path">
           Папка:{' '}
           <b>
-            /srv/samba/
+            {(storages.find((item) => item.id === storage)?.path || '/srv/samba')}/
             {path || name || '...'}
           </b>
         </div>
