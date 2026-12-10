@@ -82,7 +82,8 @@ function DiskCard({ device, onPrepare, onReformat, preparing, reformatting }) {
     (partition.mountpoints || []).includes("/mnt/smb-manager/" + partition.uuid)
   );
   const canReformat = device.type === "disk" && !device.ro && !device.rm &&
-    Boolean(device.serial) && Boolean(device["maj:min"]) && managedPartitions.length === 1;
+    Boolean(device.serial) && Boolean(device["maj:min"]) &&
+    partitions.length === 1 && managedPartitions.length === 1;
   return (
     <article className="diskCard">
       <div className="diskCardHead">
