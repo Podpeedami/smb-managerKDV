@@ -194,11 +194,11 @@ def reformat_host_disk(data):
         connection.connect(DISK_AGENT_SOCKET)
         body = json.dumps(data, separators=(",", ":")).encode("utf-8")
         request = (
-            b"POST /v1/disks/reformat HTTP/1.1\\r\\n"
-            b"Host: localhost\\r\\n"
-            b"Content-Type: application/json\\r\\n"
-            + f"Content-Length: {len(body)}\\r\\n".encode("ascii")
-            + b"Connection: close\\r\\n\\r\\n"
+            b"POST /v1/disks/reformat HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(body)}\r\n".encode("ascii")
+            + b"Connection: close\r\n\r\n"
             + body
         )
         connection.sendall(request)
