@@ -1,426 +1,438 @@
 # SMB Manager KDV
 
-Веб-панель управления Samba SMB-сервером. Через интерфейс можно создавать пользователей, сетевые ресурсы и назначать права доступа.
-
-## Архитектура
-
-Проект публикуется **одним Docker-образом и запускается одним контейнером**:
-
-- React/Vite — интерфейс, собирается на этапе Docker build;
-- FastAPI — API и раздача собранного React-приложения;
-- Samba — SMB-сервер.
-
-Nginx и отдельный frontend-контейнер не требуются.
+Веб-панель управления Samba SMB-сервером. Через единый веб-интерфейс можно управлять SMB-пользователями, Linux-группами, сетевыми ресурсами, ACL, файлами и дополнительными дисками.
 
 ## Возможности
 
-- создание и удаление SMB-пользователей;
-- изменение паролей пользователей;
-- создание и удаление SMB-шар;
-- права доступа RO (чтение) и RW (чтение/запись) через POSIX ACL;
-- рекурсивное применение прав к существующим файлам и подпапкам;
-- ACL по умолчанию для наследования прав новыми файлами и папками;
+- создание, удаление и изменение паролей SMB-пользователей;
+- создание и удаление SMB-ресурсов (shares);
+- управление Linux-группами и их участниками;
+- права RO/RW через POSIX ACL, включая рекурсивное применение и ACL по умолчанию;
 - гостевой доступ RO/RW;
-- создание и удаление Linux-групп и управление участниками;
-- просмотр пользователей, ресурсов и назначенных прав;
-- просмотр фактических ACL файловой системы, включая рекурсивный просмотр;
-- файловый менеджер: создание папок, загрузка, скачивание, переименование, удаление, копирование и перемещение;
+- просмотр пользователей, ресурсов, прав и фактических ACL;
+- файловый менеджер: папки, загрузка, скачивание, переименование, удаление, копирование и перемещение;
 - несколько корней хранения для SMB-папок;
-- инвентаризация физических дисков и подготовка отдельного диска с GPT/ext4 через ограниченный host-side агент.
+- инвентаризация физических дисков Linux и подготовка отдельного диска в GPT/ext4 через ограниченный host-side агент.
 
-## Несколько хранилищ для SMB-папок
+## Архитектура
 
-По умолчанию SMB Manager использует /srv/samba. Дополнительные корни хранения задаются переменной ADDITIONAL_DATA_ROOTS. Несколько путей разделяются двоеточием (:).
+Проект публикуется одним Docker-образом и запускается одним контейнером:
 
-Например, чтобы подключить файловую систему, смонтированную на Docker-хосте в /srv/8Gb:
+- React/Vite — веб-интерфейс;
+- FastAPI — API и раздача собранного frontend;
+- Samba — SMB-сервер.
 
-1. Сначала смонтируйте файловую систему на Docker-хосте. Каталог должен быть настоящей точкой монтирования и доступен контейнеру для записи.
-2. Добавьте путь в файл .env:
+Nginx и отдельный frontend-контейнер не требуются. Управление физическими дисками выполняет отдельный host-side агент на Debian, вне Docker. Контейнер SMB Manager не работает в privileged-режиме и не получает доступ к `/dev` или capabilities для управления дисками.
 
-~~~dotenv
-ADDITIONAL_DATA_ROOTS=/srv/8Gb
-~~~
+## Полная установка на чистую Debian 13 VM
 
-3. Добавьте bind mount в compose.yaml:
+Инструкция рассчитана на новую VM с Debian 13 (Trixie), Docker-хостом и отдельным дополнительным диском для данных. Команды выполняются от root. Если используется обычный пользователь, добавляйте `sudo`.
 
-~~~yaml
-volumes:
-  - /mnt/samba:/srv/samba
-  - /srv/8Gb:/srv/8Gb
-  - ./samba:/etc/samba
-  - ./samba-lib:/var/lib/samba
-  - ./state:/state
-~~~
+### 1. Подготовьте VM
 
-4. Проверьте конфигурацию и пересоздайте контейнер:
+Рекомендуется:
 
-~~~bash
-docker compose config -q
-docker compose up -d --wait --wait-timeout 60 smb-manager
-~~~
+- Debian 13 (Trixie), актуальные обновления;
+- статический IP или DHCP reservation;
+- системный диск для ОС и Docker;
+- отдельный виртуальный диск для SMB-данных;
+- SSH-доступ.
 
-После запуска дополнительное хранилище появится в списке выбора при создании SMB-папки. Для нескольких дополнительных хранилищ перечислите их в ADDITIONAL_DATA_ROOTS через двоеточие и добавьте отдельный bind mount для каждого пути, например:
+Подключить дополнительный диск в Proxmox можно до установки. **Не создавайте на нём разделы и не форматируйте его вручную** — подготовка выбранного диска выполняется отдельно через веб-интерфейс. До подтверждения операции данные на диске не должны изменяться.
 
-~~~dotenv
-ADDITIONAL_DATA_ROOTS=/srv/8Gb:/srv/archive
-~~~
-
-~~~yaml
-volumes:
-  - /srv/8Gb:/srv/8Gb
-  - /srv/archive:/srv/archive
-~~~
-
-Дополнительное хранилище отображается в интерфейсе только если каталог существует и является точкой монтирования внутри контейнера. Если mount отсутствует, создать на нём SMB-папку нельзя. API принимает только идентификаторы хранилищ, объявленные через ADDITIONAL_DATA_ROOTS; произвольные пути за пределами выбранного корня отклоняются. Удаление SMB-ресурса удаляет только его конфигурацию Samba и не удаляет файлы.
-
-## Docker image
-
-GitHub Actions собирает и публикует единый образ:
-
-`ghcr.io/podpeedami/smb-managerkdv:latest`
-
-Сборка запускается при push в ветку `main` или вручную через GitHub Actions.
-
-## Установка через Docker Compose
-
-### 1. Подготовка каталогов
-
-Создайте каталог проекта и перейдите в него:
+Обновите систему и установите базовые утилиты:
 
 ```bash
-mkdir -p /opt/compose-projects/smb
-cd /opt/compose-projects/smb
+apt-get update
+apt-get upgrade -y
+apt-get install -y ca-certificates curl git openssl
 ```
 
-Создайте каталоги постоянных данных:
+### 2. Установите Docker Engine и Compose Plugin
+
+Используется официальный репозиторий Docker для Debian:
+
+```bash
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/debian/gpg \
+  -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+
+. /etc/os-release
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian ${VERSION_CODENAME} stable" \
+  > /etc/apt/sources.list.d/docker.list
+
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io \
+  docker-buildx-plugin docker-compose-plugin
+
+systemctl enable --now docker
+```
+
+Проверьте установку:
+
+```bash
+docker --version
+docker compose version
+systemctl is-active docker
+```
+
+### 3. Получите проект
+
+Используйте каталог `/opt/smbkdv`:
+
+```bash
+git clone https://github.com/Podpeedami/smb-managerKDV.git /opt/smbkdv
+cd /opt/smbkdv
+```
+
+Создайте каталоги постоянных данных и основной корень файлов:
 
 ```bash
 mkdir -p /mnt/samba
 mkdir -p samba samba-lib state
 ```
 
-### 2. Файл окружения .env
+Не удаляйте эти каталоги при обновлении контейнера: в них находятся конфигурация Samba, служебные базы и состояние приложения.
 
-Создайте файл .env рядом с compose.yaml:
+### 4. Создайте секретный файл .env
 
-~~~dotenv
-ADMIN_TOKEN=replace-with-a-long-random-secret
-SMB_SERVER_NAME=den
-ADDITIONAL_DATA_ROOTS=/srv/8Gb
-~~~
+Compose-файл проекта использует переменные `ADMIN_TOKEN`, `SMB_SERVER_NAME` и `WEB_PORT`. Создайте собственный случайный токен:
 
-Если дополнительные хранилища не нужны, строку ADDITIONAL_DATA_ROOTS можно удалить.
-
-Задайте собственный длинный случайный токен. Сгенерировать его можно командой:
-
-~~~bash
-openssl rand -hex 32
-~~~
-
-Ограничьте доступ к файлу:
-
-~~~bash
+```bash
+cd /opt/smbkdv
+umask 077
+cat > .env <<EOF
+ADMIN_TOKEN=$(openssl rand -hex 32)
+SMB_SERVER_NAME=SMB-SERVER
+WEB_PORT=8082
+EOF
 chmod 600 .env
-~~~
+```
 
-Файл .env исключён из Git через .gitignore. Не публикуйте его и не передавайте токен третьим лицам.
+Сохраните токен в надёжном месте: он понадобится для доступа к административному API. Не публикуйте `.env`, не добавляйте его в Git и не отправляйте токен в переписку или логи.
 
-### 3. Файл compose.yaml
+Если порт TCP 8082 занят, укажите другой свободный порт в `WEB_PORT`. Порты 445/tcp и 139/tcp используются Samba.
 
-Создайте compose.yaml:
+### 5. Установите host-side агент управления дисками
 
-~~~yaml
-services:
-  smb-manager:
-    image: ghcr.io/podpeedami/smb-managerkdv:latest
-    container_name: smb-manager
-    restart: unless-stopped
+Этот этап нужен для раздела «Диски» и подготовки физических дисков. Агент устанавливается на Debian-хост, а не в контейнер.
 
-    env_file:
-      - .env
+Установите системные утилиты:
 
-    volumes:
-      - /mnt/samba:/srv/samba
-      # Удалите эту строку, если дополнительное хранилище не используется.
-      - /srv/8Gb:/srv/8Gb
-      - ./samba:/etc/samba
-      - ./samba-lib:/var/lib/samba
-      - ./state:/state
+```bash
+apt-get install -y python3 util-linux gdisk parted e2fsprogs
+```
 
-    ports:
-      - "8082:8000"
-      - "445:445"
-      - "139:139"
-~~~
+Установите агент и две systemd-службы из клонированного репозитория:
 
-Пути в ADDITIONAL_DATA_ROOTS должны совпадать с путями назначения bind mounts внутри контейнера. Для другого дополнительного хранилища замените /srv/8Gb в .env и в записи bind mount на его реальную точку монтирования.
+```bash
+cd /opt/smbkdv
 
-Если порт 8082 занят, измените левую часть записи 8082:8000 на свободный порт, например 8083:8000.
+install -d -m 0755 /opt/smb-disk-agent
+install -m 0755 disk-agent/agent.py /opt/smb-disk-agent/agent.py
+install -m 0644 disk-agent/smb-disk-agent.service \
+  /etc/systemd/system/smb-disk-agent.service
+install -m 0644 disk-agent/smb-disk-mount-root.service \
+  /etc/systemd/system/smb-disk-mount-root.service
 
-### 4. Запуск
+systemctl daemon-reload
+systemctl enable --now smb-disk-mount-root.service
+systemctl enable --now smb-disk-agent.service
+```
 
-Проверьте конфигурацию и загрузите образ:
+Проверьте службы и read-only инвентаризацию:
 
-~~~bash
+```bash
+systemctl is-active smb-disk-mount-root.service
+systemctl is-active smb-disk-agent.service
+
+curl --fail --silent --show-error \
+  --unix-socket /run/smb-disk-agent/agent.sock \
+  http://localhost/v1/disks | python3 -m json.tool
+```
+
+В инвентаризации должны отображаться диски, обнаруженные Linux. На этом этапе запрос только читает список устройств и ничего не форматирует.
+
+### 6. Проверьте Compose и запустите SMB Manager
+
+В репозитории уже находится `docker-compose.yml`. Он использует опубликованный образ `ghcr.io/podpeedami/smb-managerkdv:latest`, постоянные каталоги, общий корень дисковых mountpoints и read-only bind mount Unix-сокета агента.
+
+```bash
+cd /opt/smbkdv
 docker compose config -q
 docker compose pull
 docker compose up -d --wait --wait-timeout 60
-~~~
+```
 
-Проверьте состояние:
+Проверьте контейнер и API:
 
-~~~bash
+```bash
 docker compose ps
-docker compose logs --tail=100 smb-manager
-~~~
-
-Проверка API health:
-
-~~~bash
 curl -fsS http://127.0.0.1:8082/health
-~~~
+```
 
 Ожидаемый ответ:
 
-~~~json
+```json
 {"status":"ok"}
-~~~
+```
 
-Веб-панель будет доступна по адресу:
+Веб-интерфейс доступен по адресу:
 
+```text
 http://SERVER_IP:8082
+```
 
-Замените SERVER_IP на IP-адрес Docker-сервера.
+Замените `SERVER_IP` на IP-адрес VM. Если порт был изменён в `.env`, используйте его значение.
 
-## Порты
+### 7. Подготовьте отдельный диск через веб-интерфейс
 
-| Порт | Назначение |
-|---|---|
-| `8082/tcp` | Веб-панель и API |
-| `445/tcp` | SMB |
-| `139/tcp` | NetBIOS/SMB |
+<blockquote>
+**Внимание: операция уничтожает все данные на выбранном диске.** Не выполняйте её на системном диске или на диске с нужными данными. Перед подтверждением сверьте путь устройства, модель, серийный номер и размер.
+</blockquote>
 
-FastAPI доступен через тот же HTTP-порт, что и веб-интерфейс. Отдельно публиковать порт 8000 на хосте не требуется.
+1. Откройте веб-интерфейс и перейдите в раздел «Диски».
+2. Обновите инвентаризацию.
+3. Найдите отдельный диск, который предназначен для SMB-данных.
+4. Ещё раз проверьте его устройство, модель, серийный номер и размер.
+5. Нажмите «Подготовить диск» и явно подтвердите форматирование именно этого устройства.
 
-## Постоянные данные
+Агент повторно проверяет идентичность устройства непосредственно перед операцией и отказывает для системных, смонтированных, read-only, removable-дисков, устройств с активными holders, без serial или с изменившимися параметрами.
 
-Compose сохраняет данные в каталогах хоста:
+При успешной подготовке агент создаёт GPT, один раздел ext4, получает UUID, создаёт mountpoint вида `/mnt/smb-manager/<filesystem-uuid>`, добавляет UUID-запись в `/etc/fstab` и просит systemd запустить соответствующий mount unit. SMB Manager обнаруживает новое хранилище, которое можно выбирать при создании SMB-папок и использовать в файловом менеджере.
 
-| Каталог хоста | Каталог контейнера | Назначение |
-|---|---|---|
-| /mnt/samba | /srv/samba | Файлы SMB-ресурсов основного хранилища |
-| Дополнительный путь, например /srv/8Gb | Тот же путь в контейнере | Файлы SMB-ресурсов дополнительного хранилища |
-| ./samba | /etc/samba | Конфигурация Samba |
-| ./samba-lib | /var/lib/samba | Базы и служебные данные Samba |
-| ./state | /state | Состояние SMB Manager |
+**Не запускайте вручную `mkfs`, `parted`, `sgdisk` или команды форматирования для диска, который подготавливается через интерфейс.**
 
-**Не удаляйте эти каталоги при обновлении или пересоздании контейнера.** В них находятся конфигурация, служебные данные и состояние приложения.
+### 8. Проверьте хранилище и автоподключение
 
-## Управление
-
-Все команды выполняются из каталога, где находится `compose.yaml`.
+На хосте проверьте раздел и mountpoint:
 
 ```bash
-# Состояние контейнера
+lsblk -o NAME,SIZE,FSTYPE,UUID,MOUNTPOINTS
+findmnt -o TARGET,SOURCE,FSTYPE,PROPAGATION /mnt/smb-manager
+systemctl is-active smb-disk-mount-root.service
+systemctl is-active smb-disk-agent.service
+```
+
+Убедитесь, что Docker-контейнер видит новый mountpoint:
+
+```bash
+docker exec smb-manager findmnt /mnt/smb-manager/<filesystem-uuid>
+```
+
+Проверьте, что новое хранилище присутствует в разделе «Хранилища» или в ответе API `GET /api/storages`. API требует заголовок `x-admin-token`; токен берите из локального `.env`, не выводите его в общие логи.
+
+После создания тестового SMB-ресурса проверьте подключение к нему с клиентского компьютера и права чтения/записи.
+
+### 9. Перезагрузите VM и проверьте восстановление
+
+После проверки первоначальной установки выполните плановую перезагрузку:
+
+```bash
+reboot
+```
+
+После повторного подключения по SSH проверьте:
+
+```bash
+systemctl is-active smb-disk-mount-root.service
+systemctl is-active smb-disk-agent.service
+systemctl is-active docker
+
+lsblk -o NAME,SIZE,FSTYPE,UUID,MOUNTPOINTS
+findmnt -o TARGET,PROPAGATION /mnt/smb-manager
+
+docker inspect smb-manager \
+  --format 'STATUS={{.State.Status}} RESTARTS={{.RestartCount}}'
+
+docker exec smb-manager findmnt /mnt/smb-manager/<filesystem-uuid>
+curl -fsS http://127.0.0.1:8082/health
+```
+
+Управляемые диски монтируются по UUID. Mount-root и агент должны запускаться до Docker; общий каталог `/mnt/smb-manager` должен иметь propagation `shared`. После проверки убедитесь, что хранилище снова доступно в веб-интерфейсе.
+
+## Безопасность дискового агента
+
+- Агент слушает root-owned Unix-сокет `/run/smb-disk-agent/agent.sock`.
+- `GET /v1/disks` выполняет read-only инвентаризацию.
+- `POST /v1/disks/prepare` принимает только строго ограниченный запрос подготовки целого диска с явным подтверждением `FORMAT /dev/DEVICE`.
+- Агент использует фиксированные абсолютные пути команд и аргументы; shell и произвольные команды, файловые системы, mountpoints и параметры монтирования не принимаются.
+- Точки монтирования разрешены только внутри `/mnt/smb-manager/<filesystem-uuid>`.
+- Прямые mount syscalls агенту запрещены; монтирование выполняет systemd mount unit в host namespace.
+- Контейнеру передаются только каталог mountpoints с `rshared` и каталог Unix-сокета в режиме read-only. Не добавляйте `privileged: true`, `devices:`, `cap_add:` или bind mount `/dev`.
+
+Подробное описание API и модели безопасности находится в [disk-agent/README.md](disk-agent/README.md).
+
+## Дополнительные корни хранения
+
+Основное хранилище — `/srv/samba`, соответствующее каталогу хоста `/mnt/samba`. Для уже смонтированных на хосте дополнительных файловых систем можно использовать переменную `ADDITIONAL_DATA_ROOTS` — список путей внутри контейнера, разделённых двоеточием.
+
+Например, для заранее смонтированного на хосте каталога `/srv/archive`:
+
+1. Добавьте в `.env`:
+
+   ```dotenv
+   ADDITIONAL_DATA_ROOTS=/srv/archive
+   ```
+
+2. Добавьте в `volumes` сервиса Compose:
+
+   ```yaml
+   - /srv/archive:/srv/archive
+   ```
+
+3. Проверьте конфигурацию и пересоздайте контейнер:
+
+   ```bash
+   docker compose config -q
+   docker compose up -d --force-recreate smb-manager
+   ```
+
+Путь должен быть реальной точкой монтирования и быть доступен контейнеру для записи. Дополнительное хранилище отображается только при наличии mountpoint. Для дисков, подготовленных встроенным разделом «Диски», вручную добавлять `ADDITIONAL_DATA_ROOTS` не требуется.
+
+## Порты и сетевой доступ
+
+| Порт | Протокол | Назначение |
+|---|---|---|
+| 8082 (или значение `WEB_PORT`) | TCP | Веб-панель и API |
+| 445 | TCP | SMB |
+| 139 | TCP | NetBIOS/SMB |
+
+Ограничьте доступ к административной веб-панели и SMB-портам доверенной локальной сетью средствами firewall и сетевой инфраструктуры. Не публикуйте административный интерфейс напрямую в интернет без отдельной защищённой схемы доступа.
+
+## Постоянные данные и резервное копирование
+
+| Путь на хосте | Назначение |
+|---|---|
+| `/mnt/samba` | Файлы основного SMB-хранилища |
+| Дополнительные точки монтирования | Файлы дополнительных хранилищ |
+| `/opt/smbkdv/samba` | Конфигурация Samba |
+| `/opt/smbkdv/samba-lib` | Базы и служебные данные Samba |
+| `/opt/smbkdv/state` | Состояние SMB Manager |
+| `/opt/smbkdv/.env` | Секреты и параметры окружения |
+| `/etc/fstab` | UUID-записи управляемых дисков |
+| `/opt/smb-disk-agent` и systemd units | Host-side агент и его службы |
+
+Перед обновлением или изменением конфигурации сделайте резервную копию Compose, `.env`, `samba/`, `samba-lib/`, `state/` и относящихся к дискам systemd-конфигураций. Пользовательские файлы в `/mnt/samba` и дополнительных хранилищах резервируйте отдельно. Проверяйте, что резервная копия содержит нужные данные и доступна для восстановления.
+
+Пример резервной копии конфигурации:
+
+```bash
+cd /opt/smbkdv
+BACKUP="/root/smbkdv-backup-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$BACKUP"
+cp -a docker-compose.yml .env samba samba-lib state "$BACKUP/"
+cp -a /etc/fstab "$BACKUP/fstab"
+cp -a /etc/systemd/system/smb-disk-* "$BACKUP/"
+echo "Backup: $BACKUP"
+du -sh "$BACKUP"
+```
+
+## Обновление SMB Manager
+
+После публикации нового образа обновите контейнер из каталога проекта:
+
+```bash
+cd /opt/smbkdv
+docker compose pull
+docker compose up -d --wait --wait-timeout 60
+docker compose ps
+curl -fsS http://127.0.0.1:8082/health
+```
+
+Сборка образа на сервере не нужна. Каталоги постоянных данных не удаляйте. Перед production-обновлением сделайте резервную копию.
+
+Если host-side агент перезапускался и Docker-контейнер перестал видеть Unix-сокет, пересоздайте только контейнер, чтобы обновить bind mount runtime-каталога:
+
+```bash
+cd /opt/smbkdv
+docker compose up -d --force-recreate smb-manager
+```
+
+Затем проверьте `docker exec smb-manager ls -l /run/smb-disk-agent/` и `GET /api/disks`.
+
+## Управление контейнером
+
+Команды выполняются из `/opt/smbkdv`:
+
+```bash
+# Состояние
 docker compose ps
 
-# Логи в реальном времени
+# Логи
 docker compose logs -f --tail=100 smb-manager
 
 # Перезапуск
 docker compose restart smb-manager
 
-# Остановка контейнера (данные сохраняются)
+# Остановка без удаления данных
 docker compose down
 
 # Запуск
 docker compose up -d
 ```
 
-## Обновление
+Не используйте `docker compose down -v` для обычного обслуживания.
 
-После публикации новой версии образа:
-
-```bash
-cd /opt/compose-projects/smb
-
-# Загрузить свежий образ
-docker compose pull
-
-# Пересоздать контейнер с новым образом
-docker compose up -d --wait --wait-timeout 60
-
-# Проверить состояние
-docker compose ps
-curl -fsS http://127.0.0.1:8082/health
-```
-
-Сборка Docker на сервере не требуется — готовый образ загружается из GitHub Container Registry.
-
-Перед обновлением production рекомендуется сохранить резервную копию compose.yaml, .env, samba/, samba-lib/ и state/. Каталоги с пользовательскими файлами (например, /mnt/samba и дополнительные хранилища) следует резервировать отдельно по принятой на сервере политике.
-
-## Подключение SMB
+## Подключение SMB-клиента
 
 В Windows откройте Проводник и введите:
 
 ```text
-\\SERVER_IP\\SHARE_NAME
+\\\\SERVER_IP\\SHARE_NAME
 ```
 
-Например:
+Например: `\\\\192.168.1.100\\documents`. Используйте имя SMB-ресурса, созданного в веб-интерфейсе.
 
-```text
-\\192.168.1.100\\documents
-```
+## Устранение неполадок
 
-## Переход с предыдущей версии
-
-Если ранее использовались отдельные контейнеры backend и frontend, перед переходом проверьте, что Compose настроен на единый сервис `smb-manager` и использует прежние каталоги данных.
-
-Остановить старые сервисы можно командой:
+### Веб-интерфейс не открывается
 
 ```bash
-docker compose down --remove-orphans
-```
-
-**Не добавляйте флаг `-v`**: он может удалить именованные тома. Bind-mounted каталоги с данными не удаляются этой командой.
-
-После этого выполните загрузку и запуск нового образа:
-
-```bash
-docker compose pull
-docker compose up -d
 docker compose ps
+docker compose logs --tail=100 smb-manager
+curl -v http://127.0.0.1:8082/health
 ```
 
-Во время перехода SMB и веб-панель будут кратковременно недоступны.
+Проверьте IP VM, значение `WEB_PORT`, firewall и занятость TCP-порта.
 
-## Репозиторий
-
-https://github.com/Podpeedami/smb-managerKDV
-
-
-## Файловый менеджер
-
-В веб-панели есть раздел «Файлы» для работы с содержимым подключённых хранилищ:
-
-- просмотр папок и файлов с сортировкой по каталогам и имени;
-- переход по каталогам и хлебные крошки;
-- создание папок;
-- загрузка одного или нескольких файлов;
-- скачивание файлов;
-- переименование и удаление файлов и папок;
-- копирование и перемещение файлов и папок между каталогами и подключёнными хранилищами;
-- поиск по имени в текущем каталоге.
-
-Файловый менеджер использует те же хранилища, которые возвращает `/api/storages`. Все файловые операции требуют `x-admin-token` и принимают идентификатор хранилища вместе с относительным путём. Абсолютные пути, переходы через `..` и символьные ссылки запрещены; корень хранилища нельзя переименовать или удалить. При загрузке и копировании существующие файлы не перезаписываются. Для перемещения между разными файловыми системами сначала выполняется копирование, затем удаление исходного объекта; при ошибке переноса копия удаляется. Символьные ссылки и специальные файлы внутри переносимых каталогов запрещены.
-
-Для загрузки файлов API использует пакет `python-multipart`, который устанавливается из `backend/requirements.txt`.
-
-
-## Управление физическими дисками
-
-Раздел «Диски» показывает физические диски и разделы, обнаруженные Linux на хосте: размер, модель, серийный номер, файловую систему, UUID и точки монтирования. Для отдельного неиспользуемого диска доступна операция подготовки: GPT, один раздел ext4, UUID-монтирование и регистрация в `/etc/fstab`.
-
-> **Внимание: подготовка диска полностью уничтожает данные на выбранном устройстве.** Операция доступна только после явного подтверждения в интерфейсе. Перед подтверждением обязательно сверяйте путь устройства, модель, серийный номер и размер. Не выбирайте системный диск.
-
-### Архитектура и безопасность
-
-Привилегированные операции выполняет отдельный host-side агент на Debian 13, вне Docker. Контейнер SMB Manager не получает `/dev`, `privileged`, `CAP_SYS_ADMIN` или другие capabilities.
-
-- Агент слушает root-owned Unix-сокет `/run/smb-disk-agent/agent.sock`.
-- `GET /v1/disks` возвращает read-only инвентаризацию через фиксированную команду `lsblk`.
-- `POST /v1/disks/prepare` принимает только строго ограниченный запрос подготовки целого диска.
-- Перед операцией агент повторно проверяет идентичность устройства и отказывается работать с системными, смонтированными, read-only, removable-дисками, устройствами с holders, без serial или с изменившимися параметрами.
-- Используются фиксированные абсолютные пути команд и аргументы; shell и произвольные пути, файловые системы, mount options и команды не передаются из API.
-- Точки монтирования создаются только в `/mnt/smb-manager/<filesystem-uuid>`.
-- UUID-записи в `/etc/fstab` используют `noauto,nofail`; отдельная systemd-служба восстанавливает управляемые mount units после подготовки общего mount root и до запуска Docker.
-
-Подробности ограничений и установки агента: [disk-agent/README.md](disk-agent/README.md).
-
-### Установка host-side агента (Debian 13)
-
-Установите системные утилиты:
+### Раздел «Диски» сообщает, что агент недоступен
 
 ```bash
-apt-get update
-apt-get install -y util-linux gdisk parted e2fsprogs
-```
-
-Скопируйте каталог `disk-agent/` из репозитория на Debian-хост, затем из этого каталога выполните:
-
-```bash
-install -d -m 0755 /opt/smb-disk-agent
-install -m 0755 agent.py /opt/smb-disk-agent/agent.py
-install -m 0644 smb-disk-agent.service /etc/systemd/system/smb-disk-agent.service
-install -m 0644 smb-disk-mount-root.service /etc/systemd/system/smb-disk-mount-root.service
-
-systemctl daemon-reload
-systemctl enable --now smb-disk-mount-root.service smb-disk-agent.service
-systemctl status --no-pager smb-disk-agent.service
-```
-
-Проверьте read-only инвентаризацию через Unix-сокет:
-
-```bash
+systemctl status smb-disk-agent.service --no-pager -l
+ls -la /run/smb-disk-agent/
 curl --fail --silent --show-error \
   --unix-socket /run/smb-disk-agent/agent.sock \
-  http://localhost/v1/disks | python3 -m json.tool
+  http://localhost/v1/disks
+docker exec smb-manager ls -la /run/smb-disk-agent/
 ```
 
-### Подключение агента к Docker Compose
+Если сокет доступен на хосте, но отсутствует внутри контейнера, пересоздайте контейнер командой из раздела «Обновление SMB Manager».
 
-В сервисе `smb-manager` добавьте два bind mount:
-
-```yaml
-volumes:
-  # Общий корень для mountpoints, созданных на хосте.
-  - /mnt/smb-manager:/mnt/smb-manager:rshared
-  # Контейнеру доступен только Unix-сокет агента, read-only.
-  - /run/smb-disk-agent:/run/smb-disk-agent:ro
-```
-
-Сохраните остальные volumes и параметры сервиса. Не добавляйте `privileged: true`, `devices:`, `cap_add:` или монтирование `/dev`.
-
-Проверьте и пересоздайте контейнер, чтобы он получил bind mount сокета:
+### Диск смонтирован на хосте, но не виден в контейнере
 
 ```bash
-docker compose config -q
-docker compose up -d --force-recreate smb-manager
-```
-
-Служба `smb-disk-mount-root.service` должна быть включена и запускаться до `docker.service`. Она создаёт `/mnt/smb-manager` и устанавливает propagation `rshared`. Host-side агент запускается после подготовки этого корня.
-
-### Работа с дисками
-
-1. Откройте раздел «Диски» и обновите инвентаризацию.
-2. Убедитесь, что выбран именно отдельный диск без нужных данных.
-3. Нажмите «Подготовить диск» и подтвердите форматирование указанного устройства.
-4. Агент создаст GPT и один раздел ext4, получит UUID, добавит UUID-запись в `/etc/fstab` и попросит systemd запустить соответствующий mount unit.
-5. SMB Manager зарегистрирует новое хранилище. Оно появится в списке доступных хранилищ для SMB-папок и файлового менеджера.
-
-API дисков требует заголовок `x-admin-token`:
-
-| Метод | Путь | Назначение |
-|---|---|---|
-| `GET` | `/api/disks` | Read-only инвентаризация физических дисков |
-| `POST` | `/api/disks/prepare` | Подготовка выбранного диска после явного подтверждения |
-
-Поле `read_only: true` в ответе инвентаризации означает, что сама операция получения списка дисков не изменяет устройства. Оно не отключает отдельный endpoint подготовки диска.
-
-Если агент или Unix-сокет недоступен, API инвентаризации возвращает HTTP 503; остальные функции SMB Manager продолжают работать. Путь сокета можно изменить переменной `DISK_AGENT_SOCKET`.
-
-### Проверка после перезагрузки
-
-После перезагрузки Debian-хоста проверьте, что mount unit активен, а диск доступен внутри контейнера:
-
-```bash
-lsblk -o NAME,SIZE,FSTYPE,UUID,MOUNTPOINTS
 findmnt -o TARGET,PROPAGATION /mnt/smb-manager
-systemctl is-active smb-disk-mount-root.service
-systemctl is-active smb-disk-agent.service
+findmnt /mnt/smb-manager/<filesystem-uuid>
 docker exec smb-manager findmnt /mnt/smb-manager/<filesystem-uuid>
 ```
 
-После этого проверьте новое хранилище через веб-интерфейс или `GET /api/storages`.
+Проверьте, что mount-root имеет propagation `shared`, Compose содержит `/mnt/smb-manager:/mnt/smb-manager:rshared`, а контейнер был создан с этой конфигурацией.
 
+## API
+
+Административные API-запросы требуют заголовок `x-admin-token`, значение которого совпадает с `ADMIN_TOKEN` в локальном `.env`.
+
+- `GET /health` — проверка работоспособности.
+- `GET /api/storages` — список доступных хранилищ.
+- `GET /api/disks` — инвентаризация дисков.
+- `POST /api/disks/prepare` — подготовка выбранного диска после явного подтверждения.
+
+Поле `read_only: true` в ответе инвентаризации означает, что получение списка дисков не изменяет устройства. Оно не отключает отдельную операцию подготовки диска.
+
+## Репозиторий и документация
+
+- Репозиторий: https://github.com/Podpeedami/smb-managerKDV
+- Установка и использование: этот README.
+- Host-side disk agent: [disk-agent/README.md](disk-agent/README.md)
