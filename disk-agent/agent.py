@@ -7,6 +7,8 @@ import re
 import socketserver
 import stat
 import subprocess
+import tempfile
+import uuid as uuidlib
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
