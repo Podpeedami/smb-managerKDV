@@ -47,6 +47,15 @@ class DiskPrepare(BaseModel):
     expected_size: int = Field(gt=0)
     confirm: str
 
+class DiskReformat(BaseModel):
+    device: str
+    partition: str
+    expected_serial: str = Field(min_length=1, max_length=256)
+    expected_maj_min: str = Field(min_length=3, max_length=32)
+    expected_size: int = Field(gt=0)
+    expected_uuid: str = Field(min_length=8, max_length=64)
+    confirm: str
+
 
 class GroupCreate(BaseModel):
     name: str
@@ -176,6 +185,77 @@ def prepare_host_disk(data):
         raise HTTPException(503, "Disk management agent is unavailable") from exc
     finally:
         connection.close()
+
+
+def reformat_host_disk(data):
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        connection.settimeout(300)
+        connection.connect(DISK_AGENT_SOCKET)
+        body = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        request = (
+            b"POST /v1/disks/reformat HTTP/1.1\\r\\n"
+            b"Host: localhost\\r\\n"
+            b"Content-Type: application/json\\r\\n"
+            + f"Content-Length: {len(body)}\\r\\n".encode("ascii")
+            + b"Connection: close\\r\\n\\r\\n"
+            + body
+        )
+        connection.sendall(request)
+        response = http.client.HTTPResponse(connection)
+        response.begin()
+        payload = response.read(65536)
+        result = json.loads(payload or b"{}")
+        if response.status != 200:
+            status = response.status if 400 <= response.status < 500 else 503
+            raise HTTPException(status, result.get("message", "Disk agent reformat failed"))
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise HTTPException(503, "Disk agent returned an invalid reformat result")
+        return result
+    except HTTPException:
+        raise
+    except (OSError, ValueError, http.client.HTTPException, json.JSONDecodeError) as exc:
+        raise HTTPException(503, "Disk management agent is unavailable") from exc
+    finally:
+        connection.close()
+
+
+def replace_managed_storage(old_uuid, result):
+    new_uuid = str(result.get("uuid", ""))
+    expected_path = MANAGED_MOUNT_ROOT / new_uuid
+    if (not re.fullmatch(r"[A-Fa-f0-9-]{8,64}", new_uuid)
+            or result.get("mountpoint") != str(expected_path)
+            or result.get("old_uuid") != old_uuid):
+        raise HTTPException(503, "Disk agent returned an invalid reformat identity")
+    try:
+        records = json.loads(STORAGE_ROOTS_FILE.read_text())
+        if not isinstance(records, list):
+            raise HTTPException(500, "Storage configuration has an unsupported format")
+    except FileNotFoundError as exc:
+        raise HTTPException(409, "Managed storage record is missing") from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(500, "Unable to read storage configuration") from exc
+
+    matches = [
+        index for index, item in enumerate(records)
+        if isinstance(item, dict) and item.get("uuid") == old_uuid
+    ]
+    if len(matches) != 1 or any(
+        isinstance(item, dict) and item.get("uuid") == new_uuid for item in records
+    ):
+        raise HTTPException(409, "Managed storage identity is ambiguous")
+    previous = records[matches[0]]
+    records[matches[0]] = {
+        "uuid": new_uuid,
+        "device": result.get("device"),
+        "path": str(expected_path),
+        "name": previous.get("name") or f"Диск {result.get('serial') or new_uuid[:8]}",
+        "filesystem": "ext4",
+    }
+    STORAGE_ROOTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = STORAGE_ROOTS_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(records, ensure_ascii=False, indent=2))
+    temporary.replace(STORAGE_ROOTS_FILE)
 
 
 def load_state():
@@ -682,6 +762,54 @@ def list_disks(_: None = Depends(auth)):
 def prepare_disk_endpoint(data: DiskPrepare, _: None = Depends(auth)):
     result = prepare_host_disk(data.model_dump())
     save_managed_storage(result)
+    return {
+        **result,
+        "storage_id": f"disk-{result['uuid']}",
+    }
+
+
+@app.post("/api/disks/reformat")
+def reformat_disk_endpoint(data: DiskReformat, _: None = Depends(auth)):
+    old_uuid = data.expected_uuid
+    storage_id = f"disk-{old_uuid}"
+    try:
+        records = json.loads(STORAGE_ROOTS_FILE.read_text())
+    except FileNotFoundError as exc:
+        raise HTTPException(409, "Selected disk is not registered as managed storage") from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(500, "Unable to read storage configuration") from exc
+
+    managed = [
+        item for item in records
+        if isinstance(item, dict) and item.get("uuid") == old_uuid
+    ] if isinstance(records, list) else []
+    if len(managed) != 1:
+        raise HTTPException(409, "Selected disk is not a uniquely registered managed storage")
+    record = managed[0]
+    expected_root = MANAGED_MOUNT_ROOT / old_uuid
+    if record.get("path") != str(expected_root) or record.get("device") != data.device:
+        raise HTTPException(409, "Managed disk identity does not match the selected device")
+
+    state = load_state()
+    blocked_shares = []
+    for share_name, share in state.get("shares", {}).items():
+        if not isinstance(share, dict):
+            continue
+        share_path = Path(str(share.get("path", "")))
+        try:
+            resolved_share = share_path.resolve()
+        except OSError:
+            resolved_share = share_path
+        if share.get("storage") == storage_id or resolved_share == expected_root or expected_root in resolved_share.parents:
+            blocked_shares.append(share_name)
+    if blocked_shares:
+        raise HTTPException(
+            409,
+            "Remove SMB shares using this disk before reformatting: " + ", ".join(sorted(blocked_shares)),
+        )
+
+    result = reformat_host_disk(data.model_dump())
+    replace_managed_storage(old_uuid, result)
     return {
         **result,
         "storage_id": f"disk-{result['uuid']}",
