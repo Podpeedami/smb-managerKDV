@@ -9,7 +9,7 @@ The host-side agent runs outside Docker and exposes a narrow API over a root-own
 - `POST /v1/disks/reformat`: explicitly confirmed reformatting of the single ext4 partition on an already-managed disk. The partition table is preserved; the filesystem UUID, mountpoint, fstab entry, and systemd mount unit are refreshed.
 - Other methods and paths are rejected.
 
-The prepare request must include the exact device path, the current serial, major:minor device number, and byte size from inventory, and `confirm: "FORMAT /dev/DEVICE"`. The reformat request additionally identifies the exact partition and its current filesystem UUID, and requires `confirm: "REFORMAT /dev/DEVICE"`. The agent re-reads inventory immediately before acting and refuses system disks, unexpected mountpoints, nested mounts, read-only or removable disks, devices with holders, changed device identities, missing serial numbers, non-managed filesystems, or disks with anything other than one partition. The SMB Manager API separately refuses reformatting while an SMB share references the managed storage. Formatting is destructive.
+The prepare request must include the exact device path, the current serial, major:minor device number, and byte size from inventory, and `confirm: "FORMAT /dev/DEVICE"`. The reformat request additionally identifies the exact partition and its current filesystem UUID, and requires `confirm: "REFORMAT /dev/DEVICE"`. The agent re-reads inventory immediately before acting and refuses system disks, unexpected mountpoints, nested mounts, read-only or removable disks, devices with holders, changed device identities, missing serial numbers, non-managed filesystems, or disks with anything other than one partition. The SMB Manager API separately refuses reformatting while an SMB share references the managed storage or any SMB session, tree connection, or open file remains active. Formatting is destructive.
 
 Commands are fixed absolute executable paths with fixed arguments. No shell is used and no arbitrary command, filesystem type, mountpoint, or fstab option is accepted from the client. Mountpoints are created only below `/mnt/smb-manager/<filesystem-uuid>`.
 
@@ -51,4 +51,4 @@ curl --fail --silent --show-error \
   http://localhost/v1/disks | python3 -m json.tool
 ```
 
-Never send a prepare or reformat request until the UI has displayed the exact disk identity and the operator has explicitly confirmed data destruction. Before reformatting, remove every SMB share that uses the target disk; the application checks this again server-side.
+Never send a prepare or reformat request until the UI has displayed the exact disk identity and the operator has explicitly confirmed data destruction. Before reformatting, remove every SMB share that uses the target disk and disconnect all SMB clients; the application checks both conditions again server-side using the managed share registry and `smbstatus --json`.
