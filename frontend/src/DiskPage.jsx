@@ -250,7 +250,11 @@ export default function DiskPage() {
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.detail || body.message || ("HTTP " + response.status));
-      setOperationMessage("Диск переформатирован: " + body.partition + ", новый ext4 UUID " + body.uuid + ", точка монтирования " + body.mountpoint + ". Все старые данные удалены.");
+      if (body.mounted === false || body.warning) {
+        setOperationMessage("Форматирование выполнено, UUID обновлён (" + body.uuid + "), но автомонтирование не завершилось. " + (body.warning || "Проверьте systemd mount unit.") + " Хранилище будет отображаться как недоступное до восстановления монтирования.");
+      } else {
+        setOperationMessage("Диск переформатирован: " + body.partition + ", новый ext4 UUID " + body.uuid + ", точка монтирования " + body.mountpoint + ". Все старые данные удалены.");
+      }
       await load(true);
     } catch (err) {
       setError(err.message || "Не удалось переформатировать диск");
