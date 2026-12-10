@@ -7,6 +7,8 @@ import re
 import socketserver
 import stat
 import subprocess
+import tempfile
+import uuid as uuidlib
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -239,7 +241,7 @@ def prepare_disk(data):
 
 
 def reformat_disk(data):
-    """Reformat only an already-managed ext4 partition after strict identity checks."""
+    """Safely reformat only an already-managed ext4 partition."""
     device_path = data.get("device")
     partition_path = data.get("partition")
     if not isinstance(device_path, str) or not DEVICE_RE.fullmatch(device_path):
@@ -295,13 +297,32 @@ def reformat_disk(data):
         raise AgentError(409, "Partition is not the expected managed ext4 filesystem")
 
     old_target = MOUNT_ROOT / old_uuid
-    mountpoints = [point for point in (partition.get("mountpoints") or []) if point]
-    if mountpoints != [str(old_target)] or not os.path.ismount(old_target):
+    mountpoints = {
+        point for point in (partition.get("mountpoints") or []) if point
+    }
+    if mountpoints != {str(old_target)} or not os.path.ismount(old_target):
         raise AgentError(409, "Partition is not mounted at its expected managed mountpoint")
-    mount_source = command([FINDMNT, "-n", "-o", "SOURCE", "--mountpoint", str(old_target)], timeout=10)
-    if canonical(mount_source.split("[", 1)[0]) != canonical(partition_path):
+
+    mount_sources = [
+        line.strip().split("[", 1)[0]
+        for line in command(
+            [FINDMNT, "-n", "-o", "SOURCE", "--mountpoint", str(old_target)],
+            timeout=10,
+        ).splitlines()
+        if line.strip()
+    ]
+    if not mount_sources or any(
+        canonical(source) != canonical(partition_path)
+        for source in mount_sources
+    ):
         raise AgentError(409, "Managed mountpoint is backed by a different block device")
-    if any(point for node in nodes if node is not partition for point in (node.get("mountpoints") or []) if point):
+
+    if any(
+        point
+        for node in nodes if node is not partition
+        for point in (node.get("mountpoints") or [])
+        if point
+    ):
         raise AgentError(409, "Another partition on this disk is mounted")
 
     if not MOUNT_ROOT.is_dir() or not FSTAB.is_file() or not os.access(FSTAB, os.W_OK):
@@ -311,10 +332,13 @@ def reformat_disk(data):
         fstab_content = FSTAB.read_text(encoding="utf-8")
     except OSError as exc:
         raise AgentError(503, "Unable to read fstab") from exc
+
     matching_fstab_entries = []
     for line in fstab_content.splitlines():
         fields = line.split()
-        if len(fields) >= 2 and (fields[0] == f"UUID={old_uuid}" or fields[1] == str(old_target)):
+        if len(fields) >= 2 and (
+            fields[0] == f"UUID={old_uuid}" or fields[1] == str(old_target)
+        ):
             matching_fstab_entries.append(line)
     if matching_fstab_entries != [old_entry]:
         raise AgentError(409, "Expected exactly one unambiguous managed fstab entry; refusing to reformat")
@@ -323,7 +347,10 @@ def reformat_disk(data):
         [FINDMNT, "--raw", "--noheadings", "--output", "TARGET", "--submounts", str(old_target)],
         capture_output=True, text=True, timeout=10,
     )
-    if nested.returncode != 0 or [line.strip() for line in nested.stdout.splitlines() if line.strip()] != [str(old_target)]:
+    nested_targets = {
+        line.strip() for line in nested.stdout.splitlines() if line.strip()
+    }
+    if nested.returncode != 0 or nested_targets != {str(old_target)}:
         raise AgentError(409, "Nested or unexpected mounts exist below the managed disk")
 
     if data.get("confirm") != f"REFORMAT {device_path}":
@@ -333,43 +360,141 @@ def reformat_disk(data):
     if any(not os.path.isfile(tool) or not os.access(tool, os.X_OK) for tool in required_tools):
         raise AgentError(503, "Required filesystem-management tools are missing")
 
-    unit_name = command([SYSTEMD_ESCAPE, "--path", "--suffix=mount", str(old_target)], timeout=10)
-    command([SYSTEMCTL, "stop", unit_name], timeout=60)
-    if os.path.ismount(old_target):
-        raise AgentError(409, "Unable to unmount the managed filesystem; disk was not formatted")
-
-    command([MKFS_EXT4, "-F", "-L", "SMB-DATA", partition_path], timeout=180)
-    new_uuid = command([BLKID, "-s", "UUID", "-o", "value", partition_path], timeout=10)
-    if not UUID_RE.fullmatch(new_uuid) or new_uuid == old_uuid:
-        raise AgentError(500, "Unable to verify the new ext4 filesystem UUID")
-
+    # Pick the next UUID and stage the full replacement fstab before touching
+    # the mounted filesystem. mkfs receives this UUID explicitly.
+    new_uuid = str(uuidlib.uuid4())
+    if not UUID_RE.fullmatch(new_uuid) or new_uuid in fstab_content:
+        raise AgentError(500, "Unable to allocate a unique filesystem UUID")
     new_target = MOUNT_ROOT / new_uuid
-    if new_target.exists() and (not new_target.is_dir() or any(new_target.iterdir())):
-        raise AgentError(409, "New UUID mount directory already exists and is not empty")
-    new_target.mkdir(parents=True, exist_ok=True)
-    new_entry = f"UUID={new_uuid} {new_target} ext4 noauto,nofail,x-systemd.device-timeout=10 0 2"
+    if new_target.exists() or new_target.is_symlink():
+        raise AgentError(409, "New UUID mount directory already exists")
+    new_target.mkdir(parents=True, exist_ok=False)
 
+    new_entry = f"UUID={new_uuid} {new_target} ext4 noauto,nofail,x-systemd.device-timeout=10 0 2"
     updated_lines = [
         new_entry if line == old_entry else line
         for line in fstab_content.splitlines()
     ]
-    temporary = FSTAB.with_suffix(".tmp")
+    updated_fstab = "\n".join(updated_lines) + "\n"
+
+    temporary = None
+    preserve_temporary = False
     try:
-        mode = stat.S_IMODE(FSTAB.stat().st_mode)
-        with temporary.open("w", encoding="utf-8") as output:
-            output.write("\n".join(updated_lines) + "\n")
-            output.flush()
-            os.fsync(output.fileno())
-        os.chmod(temporary, mode)
-        os.replace(temporary, FSTAB)
-    except Exception:
-        temporary.unlink(missing_ok=True)
-        raise
+        try:
+            fd, temporary_name = tempfile.mkstemp(
+                prefix=".fstab.reformat.", dir=str(FSTAB.parent)
+            )
+            temporary = Path(temporary_name)
+            with os.fdopen(fd, "w", encoding="utf-8") as output:
+                output.write(updated_fstab)
+                output.flush()
+                os.fsync(output.fileno())
+
+            fstab_stat = FSTAB.stat()
+            os.chmod(temporary, stat.S_IMODE(fstab_stat.st_mode))
+            directory_fd = os.open(
+                str(FSTAB.parent),
+                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+            )
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError as exc:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+            try:
+                new_target.rmdir()
+            except OSError:
+                pass
+            raise AgentError(
+                503,
+                f"Unable to stage the new fstab before formatting: {exc}",
+            ) from exc
+
+        unit_name = command(
+            [SYSTEMD_ESCAPE, "--path", "--suffix=mount", str(old_target)],
+            timeout=10,
+        )
+        command([SYSTEMCTL, "stop", unit_name], timeout=60)
+        if os.path.ismount(old_target):
+            raise AgentError(
+                409,
+                "Unable to unmount the managed filesystem; disk was not formatted",
+            )
+
+        try:
+            command(
+                [MKFS_EXT4, "-F", "-L", "SMB-DATA", "-U", new_uuid, partition_path],
+                timeout=180,
+            )
+        except AgentError as exc:
+            # mkfs may have partially changed ext4 metadata even when the old
+            # UUID is still readable. Never remount automatically after a
+            # failed format; preserve the staged file for explicit recovery.
+            preserve_temporary = True
+            try:
+                current_uuid = command(
+                    [BLKID, "-s", "UUID", "-o", "value", partition_path],
+                    timeout=10,
+                )
+            except AgentError:
+                current_uuid = "unavailable"
+            raise AgentError(
+                500,
+                f"mkfs failed; filesystem UUID currently reports {current_uuid}; disk remains unmounted and staged fstab is retained at {temporary}",
+            ) from exc
+
+        preserve_temporary = True
+        try:
+            verified_uuid = command(
+                [BLKID, "-s", "UUID", "-o", "value", partition_path],
+                timeout=10,
+            )
+        except AgentError as exc:
+            raise AgentError(
+                500,
+                f"Filesystem was recreated with requested UUID {new_uuid}, but verification failed; staged fstab retained at {temporary}: {exc}",
+            ) from exc
+        if verified_uuid != new_uuid:
+            raise AgentError(
+                500,
+                f"Filesystem was recreated but its UUID is unexpected ({verified_uuid}); staged fstab retained at {temporary}",
+            )
+
+        try:
+            os.replace(temporary, FSTAB)
+            temporary = None
+        except OSError as exc:
+            raise AgentError(
+                500,
+                f"Filesystem was recreated with UUID {new_uuid}, but fstab replacement failed; staged fstab retained at {temporary}: {exc}",
+            ) from exc
+
+        try:
+            directory_fd = os.open(
+                str(FSTAB.parent),
+                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+            )
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError as exc:
+            print(f"Warning: fstab was replaced but directory fsync failed: {exc}", flush=True)
+
+        preserve_temporary = False
+    finally:
+        if temporary is not None and not preserve_temporary:
+            temporary.unlink(missing_ok=True)
 
     mount_error = None
     try:
         command([SYSTEMCTL, "daemon-reload"], timeout=30)
-        new_unit = command([SYSTEMD_ESCAPE, "--path", "--suffix=mount", str(new_target)], timeout=10)
+        new_unit = command(
+            [SYSTEMD_ESCAPE, "--path", "--suffix=mount", str(new_target)],
+            timeout=10,
+        )
         command([SYSTEMCTL, "start", new_unit], timeout=60)
     except AgentError as exc:
         mount_error = str(exc)
@@ -393,7 +518,6 @@ def reformat_disk(data):
         "warning": mount_error,
         "message": "Managed disk reformatted",
     }
-
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "SMBDiskAgent/2.0"
