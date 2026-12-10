@@ -258,6 +258,39 @@ def replace_managed_storage(old_uuid, result):
     temporary.replace(STORAGE_ROOTS_FILE)
 
 
+def ensure_no_active_smb_clients():
+    try:
+        result = subprocess.run(
+            ["smbstatus", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(503, "Unable to verify active SMB connections; refusing disk reformat") from exc
+    if result.returncode != 0:
+        raise HTTPException(503, "smbstatus failed; refusing disk reformat")
+    try:
+        status = json.loads(result.stdout)
+    except ValueError as exc:
+        raise HTTPException(503, "smbstatus returned invalid JSON; refusing disk reformat") from exc
+    if not isinstance(status, dict) or any(
+        not isinstance(status.get(key), dict)
+        for key in ("sessions", "tcons", "open_files")
+    ):
+        raise HTTPException(503, "smbstatus response is incomplete; refusing disk reformat")
+
+    sessions = status["sessions"]
+    shares = status["tcons"]
+    open_files = status["open_files"]
+    if sessions or shares or open_files:
+        raise HTTPException(
+            409,
+            "Disconnect all SMB clients before reformatting "
+            f"(sessions: {len(sessions)}, share connections: {len(shares)}, open files: {len(open_files)})",
+        )
+
+
 def load_state():
     if not STATE_FILE.exists():
         return {"users": [], "shares": {}, "groups": []}
@@ -808,6 +841,7 @@ def reformat_disk_endpoint(data: DiskReformat, _: None = Depends(auth)):
             "Remove SMB shares using this disk before reformatting: " + ", ".join(sorted(blocked_shares)),
         )
 
+    ensure_no_active_smb_clients()
     result = reformat_host_disk(data.model_dump())
     replace_managed_storage(old_uuid, result)
     return {
