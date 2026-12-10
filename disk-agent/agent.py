@@ -147,7 +147,7 @@ def validate_target(data):
     if canonical(device_path) in root_disk_paths(raw):
         raise AgentError(409, "Refusing to modify the system disk")
     for node in nodes:
-        holders = Path("/sys/class/block") / str(node.get("kname")) / "holders"
+        holders = Path("/sys/class/block") / Path(str(node.get("kname"))).name / "holders"
         if not holders.is_dir() or any(holders.iterdir()):
             raise AgentError(409, "Disk or one of its partitions has active device holders")
     expected_serial = data.get("expected_serial")
@@ -238,6 +238,163 @@ def prepare_disk(data):
     }
 
 
+def reformat_disk(data):
+    """Reformat only an already-managed ext4 partition after strict identity checks."""
+    device_path = data.get("device")
+    partition_path = data.get("partition")
+    if not isinstance(device_path, str) or not DEVICE_RE.fullmatch(device_path):
+        raise AgentError(400, "Invalid block device path")
+    if not isinstance(partition_path, str) or not DEVICE_RE.fullmatch(partition_path):
+        raise AgentError(400, "Invalid partition path")
+    if canonical(device_path) != device_path or canonical(partition_path) != partition_path:
+        raise AgentError(400, "Device paths must be canonical")
+    if not os.path.exists(device_path) or not os.path.exists(partition_path):
+        raise AgentError(404, "Disk or partition no longer exists")
+    if not stat.S_ISBLK(os.stat(device_path).st_mode) or not stat.S_ISBLK(os.stat(partition_path).st_mode):
+        raise AgentError(400, "Selected paths are not block devices")
+
+    raw = raw_inventory()
+    matches = [item for item in flatten(raw) if item.get("path") == device_path]
+    if len(matches) != 1 or matches[0].get("type") != "disk":
+        raise AgentError(404, "Whole disk was not found in the current inventory")
+    device = matches[0]
+    if bool(device.get("ro")) or bool(device.get("rm")):
+        raise AgentError(409, "Read-only or removable disks are not supported")
+    if canonical(device_path) in root_disk_paths(raw):
+        raise AgentError(409, "Refusing to modify the system disk")
+
+    nodes = list(flatten([device]))
+    swap_paths = active_swap_paths()
+    if any(canonical(item.get("path")) in swap_paths for item in nodes):
+        raise AgentError(409, "Disk or one of its partitions is active swap")
+    for node in nodes:
+        holders = Path("/sys/class/block") / Path(str(node.get("kname"))).name / "holders"
+        if not holders.is_dir() or any(holders.iterdir()):
+            raise AgentError(409, "Disk or one of its partitions has active device holders")
+
+    expected_serial = data.get("expected_serial")
+    expected_size = data.get("expected_size")
+    expected_maj_min = data.get("expected_maj_min")
+    if (not isinstance(expected_serial, str) or not expected_serial.strip()
+            or expected_size != device.get("size")
+            or expected_serial != device.get("serial")
+            or expected_maj_min != device.get("maj:min")):
+        raise AgentError(409, "Disk identity changed; refresh the inventory and confirm again")
+
+    all_partitions = [
+        item for item in device.get("children", [])
+        if item.get("type") == "part"
+    ]
+    partitions = [item for item in all_partitions if item.get("path") == partition_path]
+    if len(all_partitions) != 1 or len(partitions) != 1:
+        raise AgentError(409, "Reformat is limited to disks with exactly one managed partition")
+    partition = partitions[0]
+    old_uuid = str(data.get("expected_uuid", ""))
+    if (partition.get("fstype") != "ext4" or not UUID_RE.fullmatch(old_uuid)
+            or partition.get("uuid") != old_uuid):
+        raise AgentError(409, "Partition is not the expected managed ext4 filesystem")
+
+    old_target = MOUNT_ROOT / old_uuid
+    mountpoints = [point for point in (partition.get("mountpoints") or []) if point]
+    if mountpoints != [str(old_target)] or not os.path.ismount(old_target):
+        raise AgentError(409, "Partition is not mounted at its expected managed mountpoint")
+    mount_source = command([FINDMNT, "-n", "-o", "SOURCE", "--mountpoint", str(old_target)], timeout=10)
+    if canonical(mount_source.split("[", 1)[0]) != canonical(partition_path):
+        raise AgentError(409, "Managed mountpoint is backed by a different block device")
+    if any(point for node in nodes if node is not partition for point in (node.get("mountpoints") or []) if point):
+        raise AgentError(409, "Another partition on this disk is mounted")
+
+    if not MOUNT_ROOT.is_dir() or not FSTAB.is_file() or not os.access(FSTAB, os.W_OK):
+        raise AgentError(503, "Managed mount root or fstab is unavailable")
+    old_entry = f"UUID={old_uuid} {old_target} ext4 noauto,nofail,x-systemd.device-timeout=10 0 2"
+    try:
+        fstab_content = FSTAB.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise AgentError(503, "Unable to read fstab") from exc
+    matching_fstab_entries = []
+    for line in fstab_content.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and (fields[0] == f"UUID={old_uuid}" or fields[1] == str(old_target)):
+            matching_fstab_entries.append(line)
+    if matching_fstab_entries != [old_entry]:
+        raise AgentError(409, "Expected exactly one unambiguous managed fstab entry; refusing to reformat")
+
+    nested = subprocess.run(
+        [FINDMNT, "--raw", "--noheadings", "--output", "TARGET", "--submounts", str(old_target)],
+        capture_output=True, text=True, timeout=10,
+    )
+    if nested.returncode != 0 or [line.strip() for line in nested.stdout.splitlines() if line.strip()] != [str(old_target)]:
+        raise AgentError(409, "Nested or unexpected mounts exist below the managed disk")
+
+    if data.get("confirm") != f"REFORMAT {device_path}":
+        raise AgentError(400, f"Confirmation must exactly match: REFORMAT {device_path}")
+
+    required_tools = (MKFS_EXT4, BLKID, SYSTEMD_ESCAPE, SYSTEMCTL)
+    if any(not os.path.isfile(tool) or not os.access(tool, os.X_OK) for tool in required_tools):
+        raise AgentError(503, "Required filesystem-management tools are missing")
+
+    unit_name = command([SYSTEMD_ESCAPE, "--path", "--suffix=mount", str(old_target)], timeout=10)
+    command([SYSTEMCTL, "stop", unit_name], timeout=60)
+    if os.path.ismount(old_target):
+        raise AgentError(409, "Unable to unmount the managed filesystem; disk was not formatted")
+
+    command([MKFS_EXT4, "-F", "-L", "SMB-DATA", partition_path], timeout=180)
+    new_uuid = command([BLKID, "-s", "UUID", "-o", "value", partition_path], timeout=10)
+    if not UUID_RE.fullmatch(new_uuid) or new_uuid == old_uuid:
+        raise AgentError(500, "Unable to verify the new ext4 filesystem UUID")
+
+    new_target = MOUNT_ROOT / new_uuid
+    if new_target.exists() and (not new_target.is_dir() or any(new_target.iterdir())):
+        raise AgentError(409, "New UUID mount directory already exists and is not empty")
+    new_target.mkdir(parents=True, exist_ok=True)
+    new_entry = f"UUID={new_uuid} {new_target} ext4 noauto,nofail,x-systemd.device-timeout=10 0 2"
+
+    updated_lines = [
+        new_entry if line == old_entry else line
+        for line in fstab_content.splitlines()
+    ]
+    temporary = FSTAB.with_suffix(".tmp")
+    try:
+        mode = stat.S_IMODE(FSTAB.stat().st_mode)
+        with temporary.open("w", encoding="utf-8") as output:
+            output.write("\n".join(updated_lines) + "\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, FSTAB)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+
+    mount_error = None
+    try:
+        command([SYSTEMCTL, "daemon-reload"], timeout=30)
+        new_unit = command([SYSTEMD_ESCAPE, "--path", "--suffix=mount", str(new_target)], timeout=10)
+        command([SYSTEMCTL, "start", new_unit], timeout=60)
+    except AgentError as exc:
+        mount_error = str(exc)
+
+    try:
+        old_target.rmdir()
+    except OSError:
+        pass
+
+    return {
+        "ok": True,
+        "device": device_path,
+        "serial": expected_serial,
+        "size": expected_size,
+        "partition": partition_path,
+        "filesystem": "ext4",
+        "old_uuid": old_uuid,
+        "uuid": new_uuid,
+        "mountpoint": str(new_target),
+        "mounted": os.path.ismount(new_target),
+        "warning": mount_error,
+        "message": "Managed disk reformatted",
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "SMBDiskAgent/2.0"
 
@@ -260,7 +417,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(503, {"error": "inventory_failed", "message": str(exc)})
 
     def do_POST(self):
-        if self.path != "/v1/disks/prepare":
+        if self.path not in {"/v1/disks/prepare", "/v1/disks/reformat"}:
             self.send_error(404)
             return
         try:
@@ -275,7 +432,8 @@ class Handler(BaseHTTPRequestHandler):
                     fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError as exc:
                     raise AgentError(409, "Another disk operation is already running") from exc
-                self.send_json(200, prepare_disk(data))
+                operation = reformat_disk if self.path == "/v1/disks/reformat" else prepare_disk
+                self.send_json(200, operation(data))
         except AgentError as exc:
             self.send_json(exc.status, {"error": "disk_operation_failed", "message": str(exc)})
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
