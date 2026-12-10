@@ -69,12 +69,20 @@ function PartitionRow({ partition }) {
   );
 }
 
-function DiskCard({ device, onPrepare, preparing }) {
+function DiskCard({ device, onPrepare, onReformat, preparing, reformatting }) {
   const partitions = Array.isArray(device.children) ? device.children : [];
   const uninitialized = !device.fstype && partitions.length === 0;
   const allNodes = [device, ...partitions];
   const hasMounts = allNodes.some((item) => (item.mountpoints || []).some(Boolean));
   const canPrepare = device.type === "disk" && !device.ro && !device.rm && !hasMounts && Boolean(device.serial) && Boolean(device["maj:min"]);
+  const managedPartitions = partitions.filter((partition) =>
+    partition.type === "part" &&
+    partition.fstype === "ext4" &&
+    Boolean(partition.uuid) &&
+    (partition.mountpoints || []).includes("/mnt/smb-manager/" + partition.uuid)
+  );
+  const canReformat = device.type === "disk" && !device.ro && !device.rm &&
+    Boolean(device.serial) && Boolean(device["maj:min"]) && managedPartitions.length === 1;
   return (
     <article className="diskCard">
       <div className="diskCardHead">
@@ -101,12 +109,25 @@ function DiskCard({ device, onPrepare, preparing }) {
           <button
             className="danger"
             onClick={() => onPrepare(device)}
-            disabled={!canPrepare || preparing}
+            disabled={!canPrepare || preparing || reformatting}
             title={!canPrepare ? "Нужен несмонтированный диск с серийным номером и идентификатором устройства" : "Создать GPT, ext4 и смонтировать диск"}
           >
             {preparing ? "Подготовка диска..." : "Подготовить диск"}
           </button>
-          <span>Операция полностью удалит текущую разметку и данные на диске.</span>
+          <span>Подготовка полностью удалит текущую разметку и данные на диске.</span>
+          {managedPartitions.map((partition) => (
+            <div className="diskReformatAction" key={partition.uuid}>
+              <button
+                className="danger diskReformatButton"
+                onClick={() => onReformat(device, partition)}
+                disabled={!canReformat || preparing || reformatting}
+                title="Пересоздать ext4 на управляемом разделе"
+              >
+                {reformatting ? "Форматирование..." : "Переформатировать диск"}
+              </button>
+              <span>Раздел {partition.path}: будут безвозвратно удалены все файлы. SMB-ресурсы на этом диске должны быть предварительно удалены.</span>
+            </div>
+          ))}
         </div>
       )}
     </article>
@@ -119,6 +140,7 @@ export default function DiskPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [preparingDevice, setPreparingDevice] = useState("");
+  const [reformattingDevice, setReformattingDevice] = useState("");
   const [operationMessage, setOperationMessage] = useState("");
 
   const load = useCallback(async (background = false) => {
@@ -191,6 +213,52 @@ export default function DiskPage() {
     }
   }, [load]);
 
+  const reformatDisk = useCallback(async (device, partition) => {
+    const path = device.path || device.name;
+    const phrase = "REFORMAT " + path;
+    const accepted = window.confirm(
+      "ВНИМАНИЕ: раздел " + partition.path + " на диске " + path + " будет полностью переформатирован.\\n\\n" +
+      "Все файлы будут безвозвратно уничтожены. Таблица разделов сохранится, будет создана новая файловая система ext4 и обновлены UUID и точка монтирования.\\n\\n" +
+      "Перед операцией необходимо удалить все SMB-ресурсы, использующие этот диск.\\n\\nПродолжить?"
+    );
+    if (!accepted) return;
+    const confirmation = window.prompt("Для подтверждения введите точно: " + phrase);
+    if (confirmation !== phrase) {
+      setOperationMessage("Переформатирование отменено: подтверждающая фраза не совпала.");
+      return;
+    }
+
+    setReformattingDevice(path);
+    setOperationMessage("");
+    setError("");
+    try {
+      const response = await fetch(API + "/disks/reformat", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-admin-token": localStorage.getItem("smb_token") || ""
+        },
+        body: JSON.stringify({
+          device: path,
+          partition: partition.path,
+          expected_serial: device.serial,
+          expected_maj_min: device["maj:min"],
+          expected_size: device.size,
+          expected_uuid: partition.uuid,
+          confirm: confirmation
+        })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.detail || body.message || ("HTTP " + response.status));
+      setOperationMessage("Диск переформатирован: " + body.partition + ", новый ext4 UUID " + body.uuid + ", точка монтирования " + body.mountpoint + ". Все старые данные удалены.");
+      await load(true);
+    } catch (err) {
+      setError(err.message || "Не удалось переформатировать диск");
+    } finally {
+      setReformattingDevice("");
+    }
+  }, [load]);
+
   const disks = inventory?.devices || [];
   const partitionCount = disks.reduce(
     (total, disk) => total + (disk.children?.length || 0),
@@ -242,7 +310,14 @@ export default function DiskPage() {
           {disks.length ? (
             <div className="diskGrid">
               {disks.map((device) => (
-                <DiskCard key={device.path || device.name} device={device} onPrepare={prepareDisk} preparing={preparingDevice === (device.path || device.name)} />
+                <DiskCard
+                  key={device.path || device.name}
+                  device={device}
+                  onPrepare={prepareDisk}
+                  onReformat={reformatDisk}
+                  preparing={preparingDevice === (device.path || device.name)}
+                  reformatting={reformattingDevice === (device.path || device.name)}
+                />
               ))}
             </div>
           ) : (
