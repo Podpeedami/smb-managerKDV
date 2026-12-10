@@ -296,8 +296,11 @@ def reformat_disk(data):
 
     old_target = MOUNT_ROOT / old_uuid
     mountpoints = [point for point in (partition.get("mountpoints") or []) if point]
-    if mountpoints != [str(old_target)]:
+    if mountpoints != [str(old_target)] or not os.path.ismount(old_target):
         raise AgentError(409, "Partition is not mounted at its expected managed mountpoint")
+    mount_source = command([FINDMNT, "-n", "-o", "SOURCE", "--mountpoint", str(old_target)], timeout=10)
+    if canonical(mount_source.split("[", 1)[0]) != canonical(partition_path):
+        raise AgentError(409, "Managed mountpoint is backed by a different block device")
     if any(point for node in nodes if node is not partition for point in (node.get("mountpoints") or []) if point):
         raise AgentError(409, "Another partition on this disk is mounted")
 
