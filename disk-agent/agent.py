@@ -480,6 +480,13 @@ def reformat_disk(data):
         try:
             os.replace(temporary, FSTAB)
             temporary = None
+        except OSError as exc:
+            raise AgentError(
+                500,
+                f"Filesystem was recreated with UUID {new_uuid}, but fstab replacement failed; staged fstab retained at {temporary}: {exc}",
+            ) from exc
+
+        try:
             directory_fd = os.open(
                 str(FSTAB.parent),
                 os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
@@ -489,10 +496,7 @@ def reformat_disk(data):
             finally:
                 os.close(directory_fd)
         except OSError as exc:
-            raise AgentError(
-                500,
-                f"Filesystem was recreated with UUID {new_uuid}, but fstab replacement failed; staged fstab retained at {temporary}: {exc}",
-            ) from exc
+            print(f"Warning: fstab was replaced but directory fsync failed: {exc}", flush=True)
 
         preserve_temporary = False
     finally:
