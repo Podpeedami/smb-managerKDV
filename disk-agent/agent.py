@@ -311,8 +311,13 @@ def reformat_disk(data):
         fstab_content = FSTAB.read_text(encoding="utf-8")
     except OSError as exc:
         raise AgentError(503, "Unable to read fstab") from exc
-    if fstab_content.splitlines().count(old_entry) != 1:
-        raise AgentError(409, "Expected exactly one managed fstab entry; refusing to reformat")
+    matching_fstab_entries = []
+    for line in fstab_content.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and (fields[0] == f"UUID={old_uuid}" or fields[1] == str(old_target)):
+            matching_fstab_entries.append(line)
+    if matching_fstab_entries != [old_entry]:
+        raise AgentError(409, "Expected exactly one unambiguous managed fstab entry; refusing to reformat")
 
     nested = subprocess.run(
         [FINDMNT, "--raw", "--noheadings", "--output", "TARGET", "--submounts", str(old_target)],
