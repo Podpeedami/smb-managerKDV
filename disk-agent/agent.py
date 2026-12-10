@@ -281,12 +281,13 @@ def reformat_disk(data):
             or expected_maj_min != device.get("maj:min")):
         raise AgentError(409, "Disk identity changed; refresh the inventory and confirm again")
 
-    partitions = [
+    all_partitions = [
         item for item in device.get("children", [])
-        if item.get("type") == "part" and item.get("path") == partition_path
+        if item.get("type") == "part"
     ]
-    if len(partitions) != 1:
-        raise AgentError(409, "Selected partition is not a direct partition of this disk")
+    partitions = [item for item in all_partitions if item.get("path") == partition_path]
+    if len(all_partitions) != 1 or len(partitions) != 1:
+        raise AgentError(409, "Reformat is limited to disks with exactly one managed partition")
     partition = partitions[0]
     old_uuid = str(data.get("expected_uuid", ""))
     if (partition.get("fstype") != "ext4" or not UUID_RE.fullmatch(old_uuid)
@@ -320,14 +321,14 @@ def reformat_disk(data):
     if data.get("confirm") != f"REFORMAT {device_path}":
         raise AgentError(400, f"Confirmation must exactly match: REFORMAT {device_path}")
 
+    required_tools = (MKFS_EXT4, BLKID, SYSTEMD_ESCAPE, SYSTEMCTL)
+    if any(not os.path.isfile(tool) or not os.access(tool, os.X_OK) for tool in required_tools):
+        raise AgentError(503, "Required filesystem-management tools are missing")
+
     unit_name = command([SYSTEMD_ESCAPE, "--path", "--suffix=mount", str(old_target)], timeout=10)
     command([SYSTEMCTL, "stop", unit_name], timeout=60)
     if os.path.ismount(old_target):
         raise AgentError(409, "Unable to unmount the managed filesystem; disk was not formatted")
-
-    required_tools = (MKFS_EXT4, BLKID, SYSTEMD_ESCAPE, SYSTEMCTL)
-    if any(not os.path.isfile(tool) or not os.access(tool, os.X_OK) for tool in required_tools):
-        raise AgentError(503, "Required filesystem-management tools are missing")
 
     command([MKFS_EXT4, "-F", "-L", "SMB-DATA", partition_path], timeout=180)
     new_uuid = command([BLKID, "-s", "UUID", "-o", "value", partition_path], timeout=10)
@@ -353,12 +354,17 @@ def reformat_disk(data):
             os.fsync(output.fileno())
         os.chmod(temporary, mode)
         os.replace(temporary, FSTAB)
-        command([SYSTEMCTL, "daemon-reload"], timeout=30)
-        new_unit = command([SYSTEMD_ESCAPE, "--path", "--suffix=mount", str(new_target)], timeout=10)
-        command([SYSTEMCTL, "start", new_unit], timeout=60)
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
+
+    mount_error = None
+    try:
+        command([SYSTEMCTL, "daemon-reload"], timeout=30)
+        new_unit = command([SYSTEMD_ESCAPE, "--path", "--suffix=mount", str(new_target)], timeout=10)
+        command([SYSTEMCTL, "start", new_unit], timeout=60)
+    except AgentError as exc:
+        mount_error = str(exc)
 
     try:
         old_target.rmdir()
@@ -375,7 +381,9 @@ def reformat_disk(data):
         "old_uuid": old_uuid,
         "uuid": new_uuid,
         "mountpoint": str(new_target),
-        "message": "Managed disk reformatted and mounted",
+        "mounted": os.path.ismount(new_target),
+        "warning": mount_error,
+        "message": "Managed disk reformatted",
     }
 
 
