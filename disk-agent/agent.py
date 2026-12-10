@@ -429,35 +429,20 @@ def reformat_disk(data):
                 timeout=180,
             )
         except AgentError as exc:
-            # If mkfs failed without changing the old UUID, try to remount it.
-            # Otherwise keep the staged fstab because the filesystem state may
-            # have changed and manual recovery may be needed.
+            # mkfs may have partially changed ext4 metadata even when the old
+            # UUID is still readable. Never remount automatically after a
+            # failed format; preserve the staged file for explicit recovery.
+            preserve_temporary = True
             try:
                 current_uuid = command(
                     [BLKID, "-s", "UUID", "-o", "value", partition_path],
                     timeout=10,
                 )
             except AgentError:
-                preserve_temporary = True
-                raise AgentError(
-                    500,
-                    f"mkfs failed and the filesystem UUID could not be verified; staged fstab retained at {temporary}: {exc}",
-                ) from exc
-
-            if current_uuid == old_uuid:
-                try:
-                    command([SYSTEMCTL, "start", unit_name], timeout=60)
-                except AgentError as mount_exc:
-                    raise AgentError(
-                        500,
-                        f"mkfs failed; the old filesystem UUID remains, but remount failed: {mount_exc}",
-                    ) from exc
-                raise
-
-            preserve_temporary = True
+                current_uuid = "unavailable"
             raise AgentError(
                 500,
-                f"mkfs failed and the filesystem UUID is now {current_uuid}; staged fstab retained at {temporary}",
+                f"mkfs failed; filesystem UUID currently reports {current_uuid}; disk remains unmounted and staged fstab is retained at {temporary}",
             ) from exc
 
         preserve_temporary = True
