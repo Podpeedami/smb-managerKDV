@@ -63,6 +63,9 @@ def clean_device(device):
     if device.get("type") in {"loop", "rom", "ram"}:
         return None
     item = {key.lower(): value for key, value in device.items() if key != "children"}
+    mountpoints = item.get("mountpoints")
+    if mountpoints is not None:
+        item["mountpoints"] = list(dict.fromkeys(mountpoints))
     children = [child for raw in device.get("children", []) if (child := clean_device(raw)) is not None]
     if children:
         item["children"] = children
