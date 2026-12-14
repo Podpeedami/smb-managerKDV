@@ -238,10 +238,10 @@ def call_disk_agent(operation, data, timeout=120):
         connection.connect(DISK_AGENT_SOCKET)
         body = json.dumps(data, separators=(",", ":")).encode("utf-8")
         request = (
-            f"POST /v1/disks/{operation} HTTP/1.1\\r\\n".encode("ascii")
-            + b"Host: localhost\\r\\nContent-Type: application/json\\r\\n"
-            + f"Content-Length: {len(body)}\\r\\n".encode("ascii")
-            + b"Connection: close\\r\\n\\r\\n" + body
+            f"POST /v1/disks/{operation} HTTP/1.1\r\n".encode("ascii")
+            + b"Host: localhost\r\nContent-Type: application/json\r\n"
+            + f"Content-Length: {len(body)}\r\n".encode("ascii")
+            + b"Connection: close\r\n\r\n" + body
         )
         connection.sendall(request)
         response = http.client.HTTPResponse(connection)
