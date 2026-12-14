@@ -22,13 +22,13 @@ ADDITIONAL_DATA_ROOTS = [
     if value.strip()
 ]
 STATE_FILE = Path(os.getenv("STATE_FILE", "/state/state.json"))
-SMB_CONF = Path("/etc/samba/smb.conf")
-SHARES_CONF = Path("/etc/samba/shares.conf")
+SMB_CONF = Path(os.getenv("SMB_CONF", "/etc/samba/smb.conf"))
+SHARES_CONF = Path(os.getenv("SHARES_CONF", "/etc/samba/shares.conf"))
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "change-me-now")
 SERVER_NAME = os.getenv("SMB_SERVER_NAME", "SMB-SERVER")
 DISK_AGENT_SOCKET = os.getenv("DISK_AGENT_SOCKET", "/run/smb-disk-agent/agent.sock")
 STORAGE_ROOTS_FILE = Path(os.getenv("STORAGE_ROOTS_FILE", "/state/storage-roots.json"))
-MANAGED_MOUNT_ROOT = Path("/mnt/smb-manager")
+MANAGED_MOUNT_ROOT = Path(os.getenv("MANAGED_MOUNT_ROOT", "/mnt/smb-manager"))
 
 USER_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 SHARE_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
@@ -104,7 +104,7 @@ class ShareSettings(BaseModel):
 
 app = FastAPI(title="SMB Manager", version="0.1.0")
 
-FRONTEND_DIR = Path("/app/frontend")
+FRONTEND_DIR = Path(os.getenv("FRONTEND_DIR", "/app/frontend"))
 if (FRONTEND_DIR / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets"), name="assets")
 app.add_middleware(
