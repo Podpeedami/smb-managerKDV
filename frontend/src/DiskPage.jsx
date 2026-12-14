@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   HardDrive,
   RefreshCw,
+  Plug,
+  Unplug,
   ShieldCheck
 } from 'lucide-react';
 import './DiskPage.css';
@@ -69,7 +71,7 @@ function PartitionRow({ partition }) {
   );
 }
 
-function DiskCard({ device, onPrepare, onReformat, preparing, reformatting }) {
+function DiskCard({ device, onPrepare, onReformat, onMountExisting, onUnmount, preparing, reformatting, mounting, unmounting }) {
   const partitions = Array.isArray(device.children) ? device.children : [];
   const uninitialized = !device.fstype && partitions.length === 0;
   const allNodes = [device, ...partitions];
@@ -80,6 +82,10 @@ function DiskCard({ device, onPrepare, onReformat, preparing, reformatting }) {
     partition.fstype === "ext4" &&
     Boolean(partition.uuid) &&
     (partition.mountpoints || []).includes("/mnt/smb-manager/" + partition.uuid)
+  );
+  const existingPartitions = partitions.filter((partition) =>
+    partition.type === "part" && partition.fstype === "ext4" &&
+    Boolean(partition.uuid) && !(partition.mountpoints || []).some(Boolean)
   );
   const canReformat = device.type === "disk" && !device.ro && !device.rm &&
     Boolean(device.serial) && Boolean(device["maj:min"]) &&
@@ -116,6 +122,32 @@ function DiskCard({ device, onPrepare, onReformat, preparing, reformatting }) {
             {preparing ? "Подготовка диска..." : "Подготовить диск"}
           </button>
           <span>Подготовка полностью удалит текущую разметку и данные на диске.</span>
+          {existingPartitions.map((partition) => (
+            <div className="diskExistingAction" key={"existing-" + partition.uuid}>
+              <button
+                className="secondary diskMountButton"
+                onClick={() => onMountExisting(device, partition)}
+                disabled={preparing || reformatting || mounting || unmounting || device.ro || device.rm}
+                title="Подключить существующую ext4 без форматирования"
+              >
+                <Plug size={15} /> {mounting ? "Подключение..." : "Подключить существующий раздел"}
+              </button>
+              <span>Раздел {partition.path}: данные и файловая система сохраняются. Форматирование не выполняется.</span>
+            </div>
+          ))}
+          {managedPartitions.map((partition) => (
+            <div className="diskExistingAction" key={"unmount-" + partition.uuid}>
+              <button
+                className="secondary diskUnmountButton"
+                onClick={() => onUnmount(device, partition)}
+                disabled={preparing || reformatting || mounting || unmounting}
+                title="Безопасно отключить управляемый диск"
+              >
+                <Unplug size={15} /> {unmounting ? "Отключение..." : "Отключить диск"}
+              </button>
+              <span>Сначала удалите все SMB-ресурсы с этого диска и отключите клиентов. Файлы останутся на диске.</span>
+            </div>
+          ))}
           {managedPartitions.map((partition) => (
             <div className="diskReformatAction" key={partition.uuid}>
               <button
@@ -142,6 +174,8 @@ export default function DiskPage() {
   const [error, setError] = useState('');
   const [preparingDevice, setPreparingDevice] = useState("");
   const [reformattingDevice, setReformattingDevice] = useState("");
+  const [mountingPartition, setMountingPartition] = useState("");
+  const [unmountingDevice, setUnmountingDevice] = useState("");
   const [operationMessage, setOperationMessage] = useState("");
 
   const load = useCallback(async (background = false) => {
@@ -264,6 +298,67 @@ export default function DiskPage() {
     }
   }, [load]);
 
+
+  const mountExisting = useCallback(async (device, partition) => {
+    const accepted = window.confirm(
+      "Подключить существующую файловую систему ext4 на " + partition.path + "?\\n\\n" +
+      "Данные не будут удаляться. Таблица разделов и файловая система не изменяются; будет добавлено постоянное монтирование."
+    );
+    if (!accepted) return;
+    setMountingPartition(partition.path);
+    setOperationMessage("");
+    setError("");
+    try {
+      const response = await fetch(API + "/disks/mount-existing", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-admin-token": localStorage.getItem("smb_token") || ""
+        },
+        body: JSON.stringify({ partition: partition.path, expected_uuid: partition.uuid })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.detail || body.message || ("HTTP " + response.status));
+      setOperationMessage("Существующий диск подключён без форматирования: " + body.mountpoint + ". Данные сохранены.");
+      await load(true);
+    } catch (err) {
+      setError(err.message || "Не удалось подключить существующий диск");
+    } finally {
+      setMountingPartition("");
+    }
+  }, [load]);
+
+  const unmountDisk = useCallback(async (device, partition) => {
+    const path = device.path || device.name;
+    const accepted = window.confirm(
+      "Отключить диск " + path + " (" + partition.uuid + ")?\\n\\n" +
+      "Перед отключением удалите все SMB-ресурсы, использующие этот диск. Сервер также проверит SMB-подключения.\\n\\n" +
+      "Файловая система и данные не удаляются. Автоматическое монтирование будет отключено."
+    );
+    if (!accepted) return;
+    setUnmountingDevice(path);
+    setOperationMessage("");
+    setError("");
+    try {
+      const response = await fetch(API + "/disks/unmount", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-admin-token": localStorage.getItem("smb_token") || ""
+        },
+        body: JSON.stringify({ device: path, expected_uuid: partition.uuid })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.detail || body.message || ("HTTP " + response.status));
+      setOperationMessage("Диск отключён. Файловая система и данные сохранены; для повторного использования подключите существующий раздел.");
+      await load(true);
+    } catch (err) {
+      setError(err.message || "Не удалось отключить диск");
+    } finally {
+      setUnmountingDevice("");
+    }
+  }, [load]);
+
   const disks = inventory?.devices || [];
   const partitionCount = disks.reduce(
     (total, disk) => total + (disk.children?.length || 0),
@@ -320,6 +415,10 @@ export default function DiskPage() {
                   device={device}
                   onPrepare={prepareDisk}
                   onReformat={reformatDisk}
+                  onMountExisting={mountExisting}
+                  onUnmount={unmountDisk}
+                  mounting={(device.children || []).some((p) => p.path === mountingPartition)}
+                  unmounting={unmountingDevice === (device.path || device.name)}
                   preparing={preparingDevice === (device.path || device.name)}
                   reformatting={reformattingDevice === (device.path || device.name)}
                 />
