@@ -83,6 +83,10 @@ function DiskCard({ device, onPrepare, onReformat, onMountExisting, onUnmount, p
     Boolean(partition.uuid) &&
     (partition.mountpoints || []).includes("/mnt/smb-manager/" + partition.uuid)
   );
+  const existingPartitions = partitions.filter((partition) =>
+    partition.type === "part" && partition.fstype === "ext4" &&
+    Boolean(partition.uuid) && !(partition.mountpoints || []).some(Boolean)
+  );
   const canReformat = device.type === "disk" && !device.ro && !device.rm &&
     Boolean(device.serial) && Boolean(device["maj:min"]) &&
     partitions.length === 1 && managedPartitions.length === 1;
@@ -409,6 +413,10 @@ export default function DiskPage() {
                   device={device}
                   onPrepare={prepareDisk}
                   onReformat={reformatDisk}
+                  onMountExisting={mountExisting}
+                  onUnmount={unmountDisk}
+                  mounting={(device.children || []).some((p) => p.path === mountingPartition)}
+                  unmounting={unmountingDevice === (device.path || device.name)}
                   preparing={preparingDevice === (device.path || device.name)}
                   reformatting={reformattingDevice === (device.path || device.name)}
                 />
