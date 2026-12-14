@@ -57,6 +57,16 @@ class DiskReformat(BaseModel):
     confirm: str
 
 
+class DiskMountExisting(BaseModel):
+    partition: str
+    expected_uuid: str = Field(min_length=8, max_length=64)
+
+
+class DiskUnmount(BaseModel):
+    device: str
+    expected_uuid: str = Field(min_length=8, max_length=64)
+
+
 class GroupCreate(BaseModel):
     name: str
 
@@ -219,6 +229,52 @@ def reformat_host_disk(data):
     finally:
         connection.close()
 
+
+
+def call_disk_agent(operation, data, timeout=120):
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        connection.settimeout(timeout)
+        connection.connect(DISK_AGENT_SOCKET)
+        body = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        request = (
+            f"POST /v1/disks/{operation} HTTP/1.1\\r\\n".encode("ascii")
+            + b"Host: localhost\\r\\nContent-Type: application/json\\r\\n"
+            + f"Content-Length: {len(body)}\\r\\n".encode("ascii")
+            + b"Connection: close\\r\\n\\r\\n" + body
+        )
+        connection.sendall(request)
+        response = http.client.HTTPResponse(connection)
+        response.begin()
+        payload = response.read(65536)
+        result = json.loads(payload or b"{}")
+        if response.status != 200:
+            status = response.status if 400 <= response.status < 500 else 503
+            raise HTTPException(status, result.get("message", "Disk agent operation failed"))
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise HTTPException(503, "Disk agent returned an invalid operation result")
+        return result
+    except HTTPException:
+        raise
+    except (OSError, ValueError, http.client.HTTPException, json.JSONDecodeError) as exc:
+        raise HTTPException(503, "Disk management agent is unavailable") from exc
+    finally:
+        connection.close()
+
+
+def shares_using_managed_disk(state, storage_id, root):
+    blocked = []
+    for name, share in state.get("shares", {}).items():
+        if not isinstance(share, dict):
+            continue
+        share_path = Path(str(share.get("path", "")))
+        try:
+            resolved = share_path.resolve()
+        except OSError:
+            resolved = share_path
+        if share.get("storage") == storage_id or resolved == root or root in resolved.parents:
+            blocked.append(name)
+    return sorted(blocked)
 
 def replace_managed_storage(old_uuid, result):
     new_uuid = str(result.get("uuid", ""))
@@ -799,6 +855,41 @@ def prepare_disk_endpoint(data: DiskPrepare, _: None = Depends(auth)):
         **result,
         "storage_id": f"disk-{result['uuid']}",
     }
+
+
+@app.post("/api/disks/mount-existing")
+def mount_existing_disk_endpoint(data: DiskMountExisting, _: None = Depends(auth)):
+    result = call_disk_agent("mount-existing", data.model_dump(), timeout=120)
+    save_managed_storage(result)
+    return {**result, "storage_id": f"disk-{result['uuid']}"}
+
+
+@app.post("/api/disks/unmount")
+def unmount_disk_endpoint(data: DiskUnmount, _: None = Depends(auth)):
+    storage_id = f"disk-{data.expected_uuid}"
+    try:
+        records = json.loads(STORAGE_ROOTS_FILE.read_text())
+    except FileNotFoundError as exc:
+        raise HTTPException(409, "Selected disk is not registered as managed storage") from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(500, "Unable to read storage configuration") from exc
+    if not isinstance(records, list):
+        raise HTTPException(500, "Storage configuration has an unsupported format")
+    managed = [item for item in records if isinstance(item, dict) and item.get("uuid") == data.expected_uuid]
+    expected_root = MANAGED_MOUNT_ROOT / data.expected_uuid
+    if len(managed) != 1 or managed[0].get("path") != str(expected_root) or managed[0].get("device") != data.device:
+        raise HTTPException(409, "Managed disk identity does not match the selected device")
+    blocked = shares_using_managed_disk(load_state(), storage_id, expected_root)
+    if blocked:
+        raise HTTPException(409, "Remove SMB shares using this disk first: " + ", ".join(blocked))
+    ensure_no_active_smb_clients()
+    result = call_disk_agent("unmount", data.model_dump(), timeout=120)
+    records = [item for item in records if not (isinstance(item, dict) and item.get("uuid") == data.expected_uuid)]
+    STORAGE_ROOTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = STORAGE_ROOTS_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(records, ensure_ascii=False, indent=2))
+    temporary.replace(STORAGE_ROOTS_FILE)
+    return result
 
 
 @app.post("/api/disks/reformat")
