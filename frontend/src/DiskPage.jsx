@@ -173,7 +173,9 @@ export default function DiskPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [preparingDevice, setPreparingDevice] = useState("");
-  const [reformattingDevice, setReformattingDevice] = useState("");\n  const [mountingPartition, setMountingPartition] = useState("");\n  const [unmountingDevice, setUnmountingDevice] = useState("");
+  const [reformattingDevice, setReformattingDevice] = useState("");
+  const [mountingPartition, setMountingPartition] = useState("");
+  const [unmountingDevice, setUnmountingDevice] = useState("");
   const [operationMessage, setOperationMessage] = useState("");
 
   const load = useCallback(async (background = false) => {
