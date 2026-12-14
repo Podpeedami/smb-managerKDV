@@ -42,15 +42,7 @@ The service runs as root because account management, `smbpasswd`, ACL changes, a
 
 Do not run the native installer while the `smb-manager` container is running. It deliberately refuses that case because the container owns ports 445/139/8082 and may be actively serving clients.
 
-A migration requires a maintenance window:
-
-1. Back up `/opt/smbkdv/.env`, `/opt/smbkdv/state/`, `/opt/smbkdv/samba/`, `/opt/smbkdv/samba-lib/`, and all share data.
-2. Disconnect SMB clients and stop the container.
-3. Confirm that native host Samba configuration and database are not overwriting newer state.
-4. Run the native installer.
-5. Verify users, groups, shares, ACLs, data-disk mounts, and Windows client access before removing old Compose files or images.
-
-The installer preserves an existing container Samba configuration and copies its Samba database only when the host does not already have a passdb database. It does not erase share data or managed disks.
+An in-place migration is not implemented yet. The installer deliberately refuses to run when it detects the old Compose file or a running `smb-manager` container. Keep the existing container deployment in service until a separate migration tool can preserve and verify Linux UID/GID mappings, Samba passdb, share definitions, ACLs, storage registry, and active-client state. Do not remove the Compose deployment or switch ports manually as a shortcut.
 
 ## Docker mode
 
