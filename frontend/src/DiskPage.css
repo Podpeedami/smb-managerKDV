@@ -5,3 +5,12 @@
 .diskActions .diskReformatButton{background:#8f2525}
 .diskReformatAction>span{font-size:10px;color:#a33;line-height:1.45}
 body.dark .diskReformatAction{border-color:#704040}
+
+.diskExistingAction{display:grid;gap:6px;margin-top:8px;padding-top:11px;border-top:1px dashed #cbd5e1}
+.diskActions .diskMountButton,.diskActions .diskUnmountButton{display:inline-flex;align-items:center;gap:7px;background:#e8eefc;color:#294a9b;border:1px solid #cbd6f3}
+.diskActions .diskUnmountButton{background:#f1f3f6;color:#39465c;border-color:#d8dee8}
+.diskExistingAction>span{font-size:10px;color:#667187;line-height:1.45}
+body.dark .diskExistingAction{border-color:#3a465d}
+body.dark .diskActions .diskMountButton{background:#26365a;color:#c5d5ff;border-color:#3b4d75}
+body.dark .diskActions .diskUnmountButton{background:#293243;color:#d4dbea;border-color:#414d62}
+body.dark .diskExistingAction>span{color:#a7b1c4}
