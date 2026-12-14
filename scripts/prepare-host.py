@@ -37,21 +37,56 @@ def ensure_samba_config() -> None:
         )
     lines = SAMBA_CONF.read_text().splitlines()
     output = []
+    in_global = False
+    global_found = False
     map_written = False
     include_written = False
+
+    def finish_global() -> None:
+        nonlocal map_written, include_written
+        if in_global:
+            if not map_written:
+                output.append("    map to guest = Bad User")
+                map_written = True
+            if not include_written:
+                output.append("    include = /etc/samba/shares.conf")
+                include_written = True
+
     for line in lines:
-        if re.match(r"^\s*map to guest\s*=", line, re.I):
+        section = re.match(r"^\s*\[([^]]+)\]\s*(?:[;#].*)?$", line)
+        if section:
+            finish_global()
+            in_global = section.group(1).strip().lower() == "global"
+            global_found = global_found or in_global
+            output.append(line)
+            continue
+        if re.match(r"^\s*include\s*=\s*/etc/samba/shares\.conf\s*$", line, re.I):
+            if in_global and not include_written:
+                output.append("    include = /etc/samba/shares.conf")
+                include_written = True
+            continue
+        if in_global and re.match(r"^\s*map to guest\s*=", line, re.I):
             if not map_written:
                 output.append("    map to guest = Bad User")
                 map_written = True
             continue
-        if re.match(r"^\s*include\s*=\s*/etc/samba/shares\.conf\s*$", line, re.I):
-            include_written = True
         output.append(line)
-    if not map_written:
-        output.append("    map to guest = Bad User")
-    if not include_written:
-        output.append("include = /etc/samba/shares.conf")
+
+    finish_global()
+    if not global_found:
+        output = [
+            "[global]",
+            "    workgroup = WORKGROUP",
+            "    server string = SMB Manager",
+            "    security = user",
+            "    map to guest = Bad User",
+            "    server min protocol = SMB2",
+            "    smb ports = 445",
+            "    load printers = no",
+            "    disable spoolss = yes",
+            "    log level = 1",
+            "    include = /etc/samba/shares.conf",
+        ] + output
     SAMBA_CONF.write_text("\n".join(output).rstrip() + "\n")
     SHARES_CONF.touch(exist_ok=True)
     Path("/srv/samba").mkdir(parents=True, exist_ok=True)
