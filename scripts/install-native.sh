@@ -16,6 +16,11 @@ if [[ ! -s "$ENV_FILE" ]] || ! grep -q '^ADMIN_TOKEN=.' "$ENV_FILE"; then
   exit 1
 fi
 
+if command -v docker >/dev/null 2>&1 && docker inspect --format='{{.State.Running}}' smb-manager 2>/dev/null | grep -qx true; then
+  echo "A running smb-manager container was detected. Stop and migrate it in a separate maintenance window first." >&2
+  exit 1
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends   acl curl nodejs npm python3 python3-venv samba samba-common-bin smbclient
@@ -23,8 +28,11 @@ apt-get install -y --no-install-recommends   acl curl nodejs npm python3 python3
 install -d -m 0755 "$APP_DIR" "$STATE_DIR" /mnt/samba /mnt/smb-manager
 install -d -m 0755 /opt/smb-disk-agent
 
-# Preserve existing host Samba configuration if migrating from the container layout.
-if [[ ! -s /etc/samba/smb.conf && -d /opt/smbkdv/samba ]]; then
+# Preserve existing container-managed Samba configuration when migrating.
+if [[ -s /opt/smbkdv/samba/smb.conf ]]; then
+  if [[ -s /etc/samba/smb.conf ]]; then
+    cp -a /etc/samba/smb.conf "/etc/samba/smb.conf.smbkdv-default-$(date +%Y%m%d%H%M%S)"
+  fi
   cp -a /opt/smbkdv/samba/. /etc/samba/
 fi
 # Copy the old container's Samba database only when the native host has none.
