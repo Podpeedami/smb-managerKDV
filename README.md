@@ -450,3 +450,8 @@ docker exec smb-manager findmnt /mnt/smb-manager/<filesystem-uuid>
 - Репозиторий: https://github.com/Podpeedami/smb-managerKDV
 - Установка и использование: этот README.
 - Host-side disk agent: [disk-agent/README.md](disk-agent/README.md)
+
+
+## Native systemd deployment
+
+For SMBKDV OS installations that run SMB Manager directly on Debian instead of in Docker, see [docs/native-systemd.md](docs/native-systemd.md). The Docker/Compose deployment remains available as a separate mode; do not run both modes simultaneously.
